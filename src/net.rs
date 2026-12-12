@@ -114,10 +114,16 @@ pub const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Brickle presents itself as stock Firefox on Linux, sending the same
 /// headers in the same order, so it doesn't stand out. This is the Firefox
-/// release Brickle was last updated to, and its release date (bump both
-/// with Firefox releases; Mozilla's product-details lists them).
-pub const FIREFOX_VERSION: u32 = 159;
-pub const FIREFOX_RELEASED: (i32, u32, u32) = (2026, 10, 27);
+/// release Brickle was last updated to, and the date of the release after
+/// it (bump all three together; Mozilla's product-details lists them as
+/// `LATEST_FIREFOX_VERSION`, `LAST_RELEASE_DATE` and `NEXT_RELEASE_DATE`).
+pub const FIREFOX_VERSION: u32 = 162;
+pub const FIREFOX_RELEASED: (i32, u32, u32) = (2026, 12, 8);
+/// Usually two weeks after [`FIREFOX_RELEASED`], but not
+/// always: over the new year it was a month. Claiming a version before it
+/// ships would stand out more than an old one, so none is assumed before
+/// this date.
+pub const FIREFOX_NEXT_RELEASE: (i32, u32, u32) = (2027, 1, 8);
 /// Firefox ships a new version this often (since 2026-09).
 const FIREFOX_CADENCE_DAYS: i64 = 14;
 /// Most releases Brickle assumes have come out since [`FIREFOX_VERSION`]
@@ -142,9 +148,13 @@ pub fn firefox_version() -> (u32, bool) {
 
 /// [`firefox_version`] on a day (days since 1970-01-01).
 pub fn firefox_version_on(today: i64) -> (u32, bool) {
-    let (y, m, d) = FIREFOX_RELEASED;
-    let released = days_from_civil(y, m, d);
-    let since = ((today - released).max(0) / FIREFOX_CADENCE_DAYS) as u32;
+    let (y, m, d) = FIREFOX_NEXT_RELEASE;
+    let next = days_from_civil(y, m, d);
+    let since = if today < next {
+        0
+    } else {
+        1 + ((today - next) / FIREFOX_CADENCE_DAYS) as u32
+    };
     (
         FIREFOX_VERSION + since.min(MAX_ASSUMED_RELEASES),
         since > MAX_ASSUMED_RELEASES,
@@ -1543,29 +1553,27 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(2));
     }
 
-    /// A header line with no colon used to make ureq panic (found by the
-    /// `response` fuzz target); it's now skipped like any malformed line.
     #[test]
     fn firefox_version_follows_the_release_schedule() {
+        let (y, m, d) = FIREFOX_NEXT_RELEASE;
+        let next = days_from_civil(y, m, d);
         let (y, m, d) = FIREFOX_RELEASED;
-        let day = days_from_civil(y, m, d);
+        assert!(days_from_civil(y, m, d) < next);
         assert_eq!(days_from_civil(1970, 1, 1), 0);
         assert_eq!(days_from_civil(2026, 10, 27), 20_753);
         assert_eq!(days_from_civil(2000, 3, 1), 11_017);
         assert_eq!(days_from_civil(1969, 12, 31), -1);
-        assert_eq!(firefox_version_on(day - 30), (FIREFOX_VERSION, false));
-        assert_eq!(firefox_version_on(day + 13), (FIREFOX_VERSION, false));
-        assert_eq!(firefox_version_on(day + 14), (FIREFOX_VERSION + 1, false));
+        assert_eq!(firefox_version_on(next - 60), (FIREFOX_VERSION, false));
+        // Nothing is assumed before the known next release, however far off.
+        assert_eq!(firefox_version_on(next - 1), (FIREFOX_VERSION, false));
+        assert_eq!(firefox_version_on(next), (FIREFOX_VERSION + 1, false));
+        assert_eq!(firefox_version_on(next + 13), (FIREFOX_VERSION + 1, false));
+        assert_eq!(firefox_version_on(next + 14), (FIREFOX_VERSION + 2, false));
         let cap = FIREFOX_VERSION + MAX_ASSUMED_RELEASES;
-        assert_eq!(
-            firefox_version_on(day + 14 * MAX_ASSUMED_RELEASES as i64 + 13),
-            (cap, false)
-        );
-        assert_eq!(
-            firefox_version_on(day + 14 * (MAX_ASSUMED_RELEASES as i64 + 1)),
-            (cap, true)
-        );
-        assert_eq!(firefox_version_on(day + 3650), (cap, true));
+        let last_assumed = next + 14 * (MAX_ASSUMED_RELEASES as i64 - 1);
+        assert_eq!(firefox_version_on(last_assumed + 13), (cap, false));
+        assert_eq!(firefox_version_on(last_assumed + 14), (cap, true));
+        assert_eq!(firefox_version_on(next + 3650), (cap, true));
         assert!(user_agent().ends_with(&format!("Firefox/{}.0", firefox_version().0)));
     }
 
