@@ -361,7 +361,7 @@ fn svg_layer_work(root: &usvg::Group, sx: f32, sy: f32, w: u32, h: u32) -> u64 {
         };
         let mut passes: u64 = 2; // drawing the layer, then copying it down
         for f in g.filters() {
-            passes += (f.primitives().len() as u64 + 1) * FILTER_STEP_PASSES;
+            passes += (f.nodes().len() as u64 + 1) * FILTER_STEP_PASSES;
         }
         let mut clip = g.clip_path();
         while let Some(c) = clip {
@@ -380,45 +380,48 @@ fn svg_layer_work(root: &usvg::Group, sx: f32, sy: f32, w: u32, h: u32) -> u64 {
     total
 }
 
-/// Brickle's fonts for SVG text (loaded on first use), and their ids by
-/// [`font::index_of`] index.
-type SvgFonts = (Arc<usvg::fontdb::Database>, Vec<Option<usvg::fontdb::ID>>);
+/// Brickle's bundled fonts for SVG text, keyed by their index: chosen as
+/// for page text, and never the system's fonts. usvg loads only the faces
+/// a drawing uses.
+struct SvgFonts;
 
-fn svg_fonts() -> &'static SvgFonts {
-    static FONTS: std::sync::OnceLock<SvgFonts> = std::sync::OnceLock::new();
-    FONTS.get_or_init(|| {
-        let mut db = usvg::fontdb::Database::new();
-        let ids = (0..font::COUNT)
-            .map(|i| {
-                let src = usvg::fontdb::Source::Binary(Arc::new(font::data(i)));
-                db.load_font_source(src).first().copied()
+impl usvg::FontResolver for SvgFonts {
+    /// The bundled font for an SVG `font-family` list: named families as
+    /// in HTML (Arial is Liberation Sans...), generic ones directly, and
+    /// serif when nothing matches, as in browsers.
+    fn select_font(&self, f: &usvg::Font) -> Option<usvg::FontKey> {
+        use crate::style::{family_of, Family};
+        let family = f
+            .families()
+            .iter()
+            .find_map(|fam| match fam {
+                usvg::FontFamily::Named(n) => family_of(&n.to_ascii_lowercase()),
+                usvg::FontFamily::Serif => Some(Family::Serif),
+                usvg::FontFamily::Monospace => Some(Family::Mono),
+                usvg::FontFamily::SansSerif | usvg::FontFamily::Cursive | usvg::FontFamily::Fantasy => {
+                    Some(Family::Sans)
+                }
             })
-            .collect();
-        (Arc::new(db), ids)
-    })
-}
+            .unwrap_or(Family::Serif);
+        let italic = f.style() != usvg::FontStyle::Normal;
+        let i = font::index_of(family, f.weight() >= 600, italic);
+        Some(usvg::FontKey(i as u64))
+    }
 
-/// The bundled font for an SVG `font-family` list: named families as in
-/// HTML (Arial is Liberation Sans...), generic ones directly, and serif
-/// when nothing matches, as in browsers.
-fn svg_font(f: &usvg::Font, _: &mut Arc<usvg::fontdb::Database>) -> Option<usvg::fontdb::ID> {
-    use crate::style::{family_of, Family};
-    let family = f
-        .families()
-        .iter()
-        .find_map(|fam| match fam {
-            usvg::FontFamily::Named(n) => family_of(&n.to_ascii_lowercase()),
-            usvg::FontFamily::Serif => Some(Family::Serif),
-            usvg::FontFamily::Monospace => Some(Family::Mono),
-            usvg::FontFamily::SansSerif | usvg::FontFamily::Cursive | usvg::FontFamily::Fantasy => {
-                Some(Family::Sans)
-            }
-        })
-        .unwrap_or(Family::Serif);
-    let italic = f.style() != usvg::FontStyle::Normal;
-    *svg_fonts()
-        .1
-        .get(font::index_of(family, f.weight() >= 600, italic))?
+    /// The same fallback as page text (DejaVu, then the others).
+    fn select_fallback(&self, c: char, _: &usvg::Font, used: &[usvg::FontKey]) -> Option<usvg::FontKey> {
+        let primary = usize::try_from(used.first()?.0)
+            .ok()
+            .filter(|&i| i < font::COUNT)?;
+        let i = font::resolve(primary, c);
+        let key = usvg::FontKey(i as u64);
+        (font::has(i, c) && !used.contains(&key)).then_some(key)
+    }
+
+    fn load(&self, key: usvg::FontKey) -> Option<usvg::FontData> {
+        let i = usize::try_from(key.0).ok().filter(|&i| i < font::COUNT)?;
+        Some(usvg::FontData::new(font::data(i), 0))
+    }
 }
 
 fn decode_svg(bytes: &[u8], want: Option<(u32, u32)>) -> Result<Decoded, String> {
@@ -444,24 +447,15 @@ fn decode_svg(bytes: &[u8], want: Option<(u32, u32)>) -> Result<Decoded, String>
     // Nothing outside the file is ever used: no linked or embedded images
     // (and no nested SVGs), no files. Text is drawn with Brickle's own
     // fonts, never the system's.
-    let has_text = doc.descendants().any(|n| n.has_tag_name("text"));
-    let opt = usvg::Options {
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
         },
-        fontdb: if has_text {
-            svg_fonts().0.clone()
-        } else {
-            Default::default()
-        },
-        font_resolver: usvg::FontResolver {
-            select_font: Box::new(svg_font),
-            select_fallback: usvg::FontResolver::default_fallback_selector(),
-        },
-        ..usvg::Options::default()
+        font: &SvgFonts,
     };
-    let tree = usvg::Tree::from_xmltree(&doc, &opt).map_err(|e| format!("SVG: {e}"))?;
+    let tree = usvg::Tree::from_xmltree(&doc, &usvg::Options::default(), &resolvers)
+        .map_err(|e| format!("SVG: {e}"))?;
     let size = tree.size();
     // Absurd geometry (a stroke billions of pixels wide) trips up the
     // rasterizer (found by fuzzing); no real drawing reaches this far.
