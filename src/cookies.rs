@@ -1062,8 +1062,8 @@ mod tests {
 
     #[test]
     fn only_kept_sites_are_saved() {
-        let dir = std::env::temp_dir().join(format!("brickle-jar-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let tmp = tempfile::Builder::new().prefix("brickle-jar-").tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         let mut j = Jar::from_disk(Some(&dir), Some(&dir));
         let (a, b) = ("https://mail.example/", "https://shop.example/");
         j.set_kept(a, true).unwrap();
@@ -1089,6 +1089,5 @@ mod tests {
         let j2 = Jar::from_disk(Some(&dir), Some(&dir));
         assert_eq!(j2.for_site(a).len(), 1);
         assert!(j2.for_site(b).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

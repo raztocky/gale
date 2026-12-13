@@ -2689,8 +2689,11 @@ mod form_script_tests {
         );
         assert!(body.contains(&forms::upload_token(f, 0)));
         // The browser puts the file in, and only a file you chose.
-        let dir = std::env::temp_dir().join(format!("brickle-upload-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::Builder::new()
+            .prefix("brickle-upload-")
+            .tempdir()
+            .unwrap();
+        let dir = tmp.path().to_path_buf();
         let path = dir.join("cat.png");
         std::fs::write(&path, b"\x89PNG\0\xff").unwrap();
         assert_eq!(crate::network::upload_body(&sub).unwrap(), None, "no files given");
@@ -2704,7 +2707,6 @@ mod form_script_tests {
         forged.body = Some(body.replace("hi", &forms::upload_token(f, 0)));
         let bytes = crate::network::upload_body(&forged).unwrap().unwrap();
         assert_eq!(bytes.windows(4).filter(|w| *w == b"\x89PNG").count(), 1);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A field with `multiple` takes several files, each its own part; a
@@ -2774,8 +2776,11 @@ mod form_script_tests {
         );
         assert_eq!(body.matches("name=\"pics\"").count(), 2, "{body}");
         // The browser fills each in once, from the files you chose.
-        let dir = std::env::temp_dir().join(format!("brickle-uploads-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::Builder::new()
+            .prefix("brickle-uploads-")
+            .tempdir()
+            .unwrap();
+        let dir = tmp.path().to_path_buf();
         let (a, b) = (dir.join("a.png"), dir.join("b.png"));
         std::fs::write(&a, b"AAA").unwrap();
         std::fs::write(&b, b"BBB").unwrap();
@@ -2786,7 +2791,6 @@ mod form_script_tests {
             "{filled}"
         );
         assert!(!filled.contains("brickle-upload"), "{filled}");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// `<base href>` sets what the page's relative addresses mean, for

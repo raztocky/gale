@@ -273,6 +273,7 @@ dependencies = [
  "seccompiler",
  "serde_json",
  "skrifa",
+ "tempfile",
  "tiny-skia",
  "unicode-bidi",
  "unicode-linebreak",

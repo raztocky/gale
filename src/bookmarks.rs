@@ -321,8 +321,8 @@ mod tests {
 
     #[test]
     fn add_remove_and_reload() {
-        let dir = std::env::temp_dir().join(format!("brickle-bm-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let tmp = tempfile::Builder::new().prefix("brickle-bm-").tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         let mut b = Bookmarks::load(Some(&dir));
         assert!(b.list.is_empty());
         assert!(b
@@ -409,7 +409,6 @@ mod tests {
         f.remove_folder("Daily").unwrap();
         assert_eq!(shown(&f), ["Alpha", "d.example", "b.example", "c.example"]);
         assert_eq!(Bookmarks::load(Some(&dir)).list, f.list);
-        let _ = std::fs::remove_dir_all(&dir);
         // No folder (no HOME): works, saves nothing.
         let mut none = Bookmarks::load(None);
         assert!(none.toggle("https://a.example/", "A").is_ok());

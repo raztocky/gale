@@ -3,19 +3,32 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-fn temp_dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("brickle-test-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+/// A test's home folder, deleted when it goes out of scope, even if the test fails.
+struct TempHome(tempfile::TempDir);
+
+impl Deref for TempHome {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+fn temp_dir(name: &str) -> TempHome {
+    TempHome(
+        tempfile::Builder::new()
+            .prefix(&format!("brickle-test-{name}-"))
+            .tempdir()
+            .unwrap(),
+    )
 }
 
 /// The binary with an isolated home: its own config/data dirs, no proxy.
-fn brickle(home: &PathBuf) -> Command {
+fn brickle(home: &Path) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_brickle"));
     c.env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join("config"))

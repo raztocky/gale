@@ -1,8 +1,11 @@
 use std::process::Command;
 #[test]
 fn security_status_is_offline_and_reports_unknowns() {
-    let dir = std::env::temp_dir().join(format!("brickle-status-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::Builder::new()
+        .prefix("brickle-status-")
+        .tempdir()
+        .unwrap();
+    let dir = tmp.path().to_path_buf();
     let out = Command::new(env!("CARGO_BIN_EXE_brickle"))
         .args(["--no-sandbox", "security", "status"])
         .env("XDG_CONFIG_HOME", &dir)
@@ -31,12 +34,15 @@ fn security_status_is_offline_and_reports_unknowns() {
         std::fs::read_dir(&dir).unwrap().next().is_none(),
         "status must not create profile/update files"
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn dependency_audit_record_must_match_the_built_lock_and_clock() {
-    let file = std::env::temp_dir().join(format!("brickle-audit-{}.json", std::process::id()));
+    let tmp = tempfile::Builder::new()
+        .prefix("brickle-audit-")
+        .tempdir()
+        .unwrap();
+    let file = tmp.path().join("audit.json");
     let record = |hash: &str, checked: u64, db: u64| serde_json::json!({"lock_sha256":hash,"checked_at":checked,"advisory_db_updated_at":db,"vulnerabilities":0});
     std::fs::write(&file, record("wrong-lock", 100, 90).to_string()).unwrap();
     assert!(brickle::security::audit_status(&file, 110).contains("unknown"));
@@ -46,5 +52,4 @@ fn dependency_audit_record_must_match_the_built_lock_and_clock() {
     std::fs::write(&file, record(&hash, 100, 90).to_string()).unwrap();
     assert!(brickle::security::audit_status(&file, 110).contains("0 known vulnerabilities"));
     assert!(brickle::security::audit_status(&file, 9 * 86_400).contains("stale"));
-    std::fs::remove_file(file).unwrap();
 }

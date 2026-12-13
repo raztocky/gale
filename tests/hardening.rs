@@ -59,8 +59,11 @@ fn selected_strict_layers_work_without_optional_layers() {
 #[test]
 fn slow_data_image_is_discarded_and_next_image_renders() {
     use std::time::{Duration, Instant};
-    let dir = std::env::temp_dir().join(format!("brickle-image-budget-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::Builder::new()
+        .prefix("brickle-image-budget-")
+        .tempdir()
+        .unwrap();
+    let dir = tmp.path().to_path_buf();
     let page = dir.join("page.html");
     let png = dir.join("out.png");
     let uri = |b: &[u8]| b.iter().map(|v| format!("%{v:02X}")).collect::<String>();
@@ -109,5 +112,4 @@ fn slow_data_image_is_discarded_and_next_image_renders() {
             .any(|p| p[0] > 200 && p[1] < 40 && p[2] < 40),
         "next image must still paint red"
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }

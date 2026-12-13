@@ -22,10 +22,14 @@ fn sandbox_blocks_files_network_and_exec() {
 
 #[test]
 fn sandboxed_render_matches_in_process_render() {
-    let dir = std::env::temp_dir();
+    let tmp = tempfile::Builder::new()
+        .prefix("brickle-sandbox-")
+        .tempdir()
+        .unwrap();
+    let dir = tmp.path();
     let page = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/pages/stress.html");
-    let a = dir.join("brickle-sandboxed.png");
-    let b = dir.join("brickle-inprocess.png");
+    let a = dir.join("sandboxed.png");
+    let b = dir.join("inprocess.png");
     for (png, extra) in [(&a, None), (&b, Some("--no-sandbox"))] {
         let mut cmd = brickle();
         cmd.args(["render", page, "-o", png.to_str().unwrap(), "-w", "800"]);
@@ -40,14 +44,18 @@ fn sandboxed_render_matches_in_process_render() {
 
 #[test]
 fn hostile_page_does_not_crash_the_browser() {
-    let path = std::env::temp_dir().join("brickle-hostile.html");
+    let tmp = tempfile::Builder::new()
+        .prefix("brickle-hostile-")
+        .tempdir()
+        .unwrap();
+    let path = tmp.path().join("hostile.html");
     let html = format!(
         "<style>{} p {{ font-size: 99999px }}</style>{}<p>x",
         "div ".repeat(31),
         "<div>".repeat(200_000)
     );
     std::fs::write(&path, html).unwrap();
-    let png = std::env::temp_dir().join("brickle-hostile.png");
+    let png = tmp.path().join("hostile.png");
     let out = brickle()
         .args(["render", path.to_str().unwrap(), "-o", png.to_str().unwrap()])
         .output()

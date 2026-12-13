@@ -2115,8 +2115,8 @@ mod tests {
 
     #[test]
     fn images_have_their_own_limits_and_rules() {
-        let dir = std::env::temp_dir().join(format!("brickle-img-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::Builder::new().prefix("brickle-img-").tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         let file = dir.join("a.png");
         std::fs::write(&file, b"\x89PNG\r\n\x1a\nnot really").unwrap();
         let img = format!("file://{}", file.display());
@@ -2151,7 +2151,6 @@ mod tests {
             .image("https://evil.example/", "http://192.168.1.1/cam.jpg", false)
             .is_err());
         assert_eq!(n.take_log().last().unwrap().outcome, Outcome::LocalNetwork);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
