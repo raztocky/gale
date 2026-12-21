@@ -181,7 +181,7 @@ fn sequence(body: &[u8]) -> Vec<u8> {
 }
 
 fn sha256(parts: &[&[u8]]) -> [u8; 32] {
-    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut ctx = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
     for p in parts {
         ctx.update(p);
     }
@@ -319,7 +319,7 @@ impl Verifier {
     pub fn new(roots: std::sync::Arc<rustls::RootCertStore>) -> Result<Verifier, String> {
         let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(
             roots.clone(),
-            rustls::crypto::ring::default_provider().into(),
+            rustls::crypto::aws_lc_rs::default_provider().into(),
         )
         .build()
         .map_err(|e| e.to_string())?;

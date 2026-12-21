@@ -478,7 +478,7 @@ fn bad_certificates_are_refused_not_downgraded() {
     let key =
         rustls::pki_types::PrivateKeyDer::Pkcs8(include_bytes!("data/selfsigned.key.der").to_vec().into());
     let config = A::new(
-        rustls::ServerConfig::builder_with_provider(A::new(rustls::crypto::ring::default_provider()))
+        rustls::ServerConfig::builder_with_provider(A::new(rustls::crypto::aws_lc_rs::default_provider()))
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()

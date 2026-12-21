@@ -21,7 +21,7 @@ pub fn age(timestamp: Option<u64>, now: u64, max_days: u64) -> String {
     }
 }
 pub fn lock_hash() -> String {
-    ring::digest::digest(&ring::digest::SHA256, include_bytes!("../Cargo.lock"))
+    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, include_bytes!("../Cargo.lock"))
         .as_ref()
         .iter()
         .map(|b| format!("{b:02x}"))

@@ -299,7 +299,7 @@ pub fn is_local_host(host: &str) -> bool {
 /// local-network address.
 pub const LOCAL_NETWORK_ERR: &str = "blocked: resolves to a local network address";
 
-/// Brickle's TLS settings: the same as ureq's own (the *ring* provider,
+/// Brickle's TLS settings: the same as ureq's own (the aws-lc-rs provider,
 /// TLS 1.2 and 1.3), so the handshake is any rustls client's, plus your
 /// system's trusted roots, revocation checking and no session resumption.
 /// Used for every connection (see `BrickleTls`). Built once.
@@ -317,13 +317,14 @@ pub fn tls_config() -> Arc<rustls::ClientConfig> {
             let verifier = Arc::new(
                 crate::crlite::Verifier::new(Arc::new(roots)).expect("building the certificate verifier"),
             );
-            let mut config =
-                rustls::ClientConfig::builder_with_provider(rustls::crypto::ring::default_provider().into())
-                    .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
-                    .expect("the ring provider supports TLS 1.2 and 1.3")
-                    .dangerous()
-                    .with_custom_certificate_verifier(verifier)
-                    .with_no_client_auth();
+            let mut config = rustls::ClientConfig::builder_with_provider(
+                rustls::crypto::aws_lc_rs::default_provider().into(),
+            )
+            .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
+            .expect("the aws-lc-rs provider supports TLS 1.2 and 1.3")
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth();
             // A full handshake every time: a resumed session hands the
             // server a ticket it issued earlier, which a host embedded on
             // many sites (a CDN, an analytics server) could use to link your
@@ -1776,6 +1777,10 @@ mod tests {
         ours.1.sort();
         stock.1.sort();
         assert!(!ours.0.is_empty() && ours.1.len() > 5);
+        // Post-quantum key exchange (X25519MLKEM768, group 0x11EC) is offered.
+        const SUPPORTED_GROUPS: u16 = 10;
+        let groups = &ours.1.iter().find(|(e, _)| *e == SUPPORTED_GROUPS).unwrap().1;
+        assert!(groups[2..].chunks(2).any(|g| g == [0x11, 0xEC]), "{groups:?}");
         // The one difference: no TLS 1.2 ticket is asked for.
         stock.1.retain(|(e, _)| *e != SESSION_TICKET);
         assert_eq!(ours, stock);
@@ -1815,7 +1820,7 @@ mod tests {
         let mut roots = rustls::RootCertStore::empty();
         roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
         let stock = Arc::new(
-            rustls::ClientConfig::builder_with_provider(rustls::crypto::ring::default_provider().into())
+            rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
                 .with_safe_default_protocol_versions()
                 .unwrap()
                 .with_root_certificates(roots)

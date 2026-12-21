@@ -408,7 +408,7 @@ fn hash_matches(list: &[String], code: &str) -> bool {
     hash_matches_bytes(list, code.as_bytes())
 }
 fn hash_matches_bytes(list: &[String], bytes: &[u8]) -> bool {
-    use ring::digest;
+    use aws_lc_rs::digest;
     list.iter().any(|t| {
         let lower = t.to_ascii_lowercase();
         let alg = if lower.starts_with("'sha256-") {
@@ -511,7 +511,7 @@ mod tests {
         assert!(!c.handler("x()"));
         assert!(c.script_element(Some("r4nd0m"), Some("https://anywhere.example/a.js"), "", true));
         // sha256 of "alert(1)", in base64 and base64url.
-        let h = base64(ring::digest::digest(&ring::digest::SHA256, b"alert(1)").as_ref());
+        let h = base64(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, b"alert(1)").as_ref());
         let c = csp(&format!("script-src 'sha256-{h}'"));
         assert!(c.script_element(None, None, "alert(1)", true));
         assert!(!c.script_element(None, None, "alert(2)", true));
