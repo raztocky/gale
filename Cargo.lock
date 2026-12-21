@@ -1685,9 +1685,9 @@ dependencies = [
 
 [[package]]
 name = "psl"
-version = "2.1.275"
+version = "2.1.279"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9151cf1844afdc163043e9a92d0f631e0a9bdf3fdb5c5427bab7ca3abe640b71"
+checksum = "88286b9288524f2cdb712ba7ad86955745bab536a600e93adde907f7a2abcc22"
 dependencies = [
  "psl-types",
 ]
@@ -1869,9 +1869,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.48"
+version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86c8de8f13bac4bb046743409c751e2343621c0293a805c143ede57c5c95c3f8"
+checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
  "aws-lc-rs",
  "log",
