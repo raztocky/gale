@@ -212,6 +212,16 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 On non-Linux systems the sandbox isn't implemented yet, so you have to run with `--no-sandbox`.
 
+## License
+
+Brickle is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version. It comes without any warranty. See
+[LICENSE](LICENSE).
+
+The bundled fonts and the Rust crates Brickle is built with keep their own licenses. Release
+packages include them all in `licenses/`.
+
 ## Not yet
 
 files scripts make themselves (`new File(...)`, `Blob` uploads), named grid lines, other pseudo-elements (`::marker`, `::first-line`…), a scrolling box about the window's height (it grows to fit, and the page scrolls), `:nth-child(… of S)`, conic gradients and multiple background layers, animated WebP and animated background images, choosing between conflicting collapsed table borders (cells' borders are drawn over the table's), `position: sticky` with `bottom`/`left`/`right` (only `top` sticks), relative offsets and vertical padding on inline elements, borders drawn around inline elements, web fonts (so icon-font characters in `content` are left out), vertical writing modes (`writing-mode`), and drop-down lists that reach outside a box that clips them.

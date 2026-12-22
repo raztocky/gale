@@ -50,8 +50,13 @@ jobs:
         run: |
           name="brickle-${TAG}-x86_64-linux"
           mkdir -p "dist/$name"
-          cp target/release/brickle README.md PRIVACY.md SECURITY.md "dist/$name/"
-          cp assets/fonts/LICENSE-DejaVu.txt "dist/$name/"
+          mkdir "dist/$name/licenses"
+          cp target/release/brickle README.md PRIVACY.md SECURITY.md LICENSE "dist/$name/"
+          # Licenses of the fonts, crates and Rust standard library in the binary.
+          cp assets/fonts/LICENSE-*.txt "dist/$name/licenses/"
+          cp assets/fonts/fallback/OFL.txt "dist/$name/licenses/LICENSE-Noto.txt"
+          cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "dist/$name/licenses/LICENSE-Rust-library.html"
+          python3 -I .github/third-party-licenses.py > "dist/$name/licenses/LICENSE-crates.txt"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           (cd dist && sha256sum "$name.tar.gz" > SHA256SUMS)
           cat dist/SHA256SUMS

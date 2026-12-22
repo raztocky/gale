@@ -10,7 +10,8 @@ unmaintained = "workspace"
 
 [licenses]
 confidence-threshold = 0.9
-# Brickle itself has no license chosen yet; it is publish = false.
+# Brickle itself is GPL-3.0-or-later. It is publish = false, so this skips it,
+# and the list below stays about dependencies (all compatible with the GPL).
 private = { ignore = true }
 allow = [
     "MIT",

@@ -55,7 +55,7 @@ Planned work, roughly in priority order. Items marked *discuss* need a decision 
 - [x] Paint off the window thread, like loading, so even a slow paint can't freeze the window (fixed and sticky layers are still painted on it)
 
 ## Project
-- [ ] Choose a license
+- [x] Choose a license: GPL-3.0-or-later (`LICENSE`)
 - [x] App icon of Brickle the cat (`assets/brickle.svg`)
 - [x] `.desktop` file for the Linux menu (`assets/brickle.desktop`)
 - [ ] Home-page art
