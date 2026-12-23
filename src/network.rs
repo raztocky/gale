@@ -249,17 +249,26 @@ pub struct Network {
     preflights: std::collections::HashMap<String, std::time::Instant>,
 }
 
+/// Brickle's settings: `$XDG_CONFIG_HOME/brickle`, else `~/.config/brickle`.
 pub fn config_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .map(|d| d.join("brickle"))
+    own_dir("XDG_CONFIG_HOME", ".config")
 }
 
+/// Brickle's data: `$XDG_DATA_HOME/brickle`, else `~/.local/share/brickle`.
 pub fn data_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+    own_dir("XDG_DATA_HOME", ".local/share")
+}
+
+/// Empty and relative paths are ignored, as the XDG specification says: they
+/// would mean whatever folder Brickle was started in, which may not be yours.
+fn own_dir(xdg: &str, in_home: &str) -> Option<PathBuf> {
+    let absolute = |var: &str| {
+        std::env::var_os(var)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    absolute(xdg)
+        .or_else(|| absolute("HOME").map(|h| h.join(in_home)))
         .map(|d| d.join("brickle"))
 }
 

@@ -301,6 +301,46 @@ fn a_mistyped_option_is_refused_not_opened_as_an_address() {
     assert_eq!(*hits.lock().unwrap(), 0, "a mistyped option caused a request");
 }
 
+/// An empty or relative XDG folder must mean the one in your home, never a
+/// `brickle` folder wherever Brickle was started, which someone else may have made.
+#[test]
+fn settings_never_come_from_the_folder_brickle_is_started_in() {
+    for value in ["", "."] {
+        let home = temp_dir("xdg-home");
+        let cwd = temp_dir("xdg-cwd");
+        let planted = cwd.join("brickle");
+        std::fs::create_dir_all(planted.join("filters")).unwrap();
+        std::fs::write(planted.join("keep-cookies.txt"), "planted.example\n").unwrap();
+        std::fs::write(planted.join("filters/easylist.txt"), "||planted.example^\n").unwrap();
+        let run = |args: &[&str]| {
+            let out = brickle(&home)
+                .args(args)
+                .env("XDG_CONFIG_HOME", value)
+                .env("XDG_DATA_HOME", value)
+                .current_dir(&*cwd)
+                .output()
+                .unwrap();
+            let text = [out.stdout, out.stderr].concat();
+            let text = String::from_utf8_lossy(&text).into_owned();
+            assert!(out.status.success(), "{args:?} with {value:?}: {text}");
+            text
+        };
+
+        let cookies = run(&["cookies"]);
+        assert!(!cookies.contains("planted.example"), "{value:?}: {cookies}");
+        let page = run(&["render", "about:home", "-o", "home.png"]);
+        assert!(page.contains("no filter lists installed"), "{value:?}: {page}");
+
+        run(&["js", "allow", "https://allowed.example"]);
+        assert!(
+            !planted.join("js-sites.txt").exists(),
+            "{value:?}: saved in the current folder"
+        );
+        let saved = std::fs::read_to_string(home.join(".config/brickle/js-sites.txt")).unwrap();
+        assert!(saved.contains("https://allowed.example"), "{saved}");
+    }
+}
+
 #[test]
 fn https_only_asks_before_using_plain_http() {
     let home = temp_dir("httpsonly");

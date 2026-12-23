@@ -60,6 +60,8 @@ every request it makes.
   trap that records connection attempts, and fails on any.
 - `a_mistyped_option_is_refused_not_opened_as_an_address`: a command-line option Brickle doesn't
   know is an error, never a page load or a search.
+- `settings_never_come_from_the_folder_brickle_is_started_in`: an empty or relative
+  `XDG_CONFIG_HOME` or `XDG_DATA_HOME` means the folder in your home, never the current one.
 - `only_net_rs_talks_to_the_network`: fails if any code outside `src/net.rs` opens sockets.
 - `blocking_stripping_and_firefox_headers`: checks that blocked and denied requests never reach
   the server.
