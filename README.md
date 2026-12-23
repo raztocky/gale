@@ -17,7 +17,36 @@ full rules and the tests that enforce them. In short, Brickle has:
 - a **vanilla Firefox** browser name and headers, so it doesn't stand out
 - each page parsed in a **sandboxed process**
 
-## Run it
+## Install (Linux, x86-64)
+
+Download `brickle-…-x86_64-linux.tar.gz` from the
+[Releases page](https://github.com/raztocky/gale/releases). It needs a desktop with X11 or Wayland,
+and glibc 2.35 or newer (Ubuntu 22.04, Linux Mint 21, Debian 12, Fedora 36, or later).
+
+```sh
+tar -xzf brickle-*-x86_64-linux.tar.gz
+cd brickle-*-x86_64-linux
+./brickle sandbox-test      # check the renderer sandbox works on your kernel
+./brickle filters update    # download the filter lists and certificate revocation data
+./brickle                   # open the browser
+```
+
+To check first that the download was built by this repository's workflow, with the
+[GitHub CLI](https://cli.github.com): `gh attestation verify brickle-*-x86_64-linux.tar.gz --repo raztocky/gale`.
+
+To put it in your app menu, from the same folder:
+
+```sh
+mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor/scalable/apps
+cp brickle ~/.local/bin/
+sed "s|^Exec=brickle|Exec=$HOME/.local/bin/brickle|" brickle.desktop > ~/.local/share/applications/brickle.desktop
+cp brickle.svg ~/.local/share/icons/hicolor/scalable/apps/
+```
+
+Brickle never updates itself or checks for updates, so look at the Releases page now and then: a
+browser needs its security fixes.
+
+## Build and run from source
 
 ```sh
 cargo run --release -- filters update       # download the filter lists (once, and whenever you like)
@@ -33,7 +62,7 @@ cargo run --release -- sandbox-test         # check the renderer sandbox works o
 Debugging flags: `--no-sandbox` runs everything in one process, and `--no-filters` skips the
 filter lists and your rules.
 
-**In your app menu:** copy the launcher and icon into your home folder, pointing it at the
+**In your app menu, from source:** copy the launcher and icon into your home folder, pointing it at the
 binary you built:
 
 ```sh

@@ -58,6 +58,8 @@ every request it makes.
 *Enforced by:* `tests/privacy.rs`
 - `no_network_without_a_request_from_you`: runs Brickle with every proxy variable pointed at a
   trap that records connection attempts, and fails on any.
+- `a_mistyped_option_is_refused_not_opened_as_an_address`: a command-line option Brickle doesn't
+  know is an error, never a page load or a search.
 - `only_net_rs_talks_to_the_network`: fails if any code outside `src/net.rs` opens sockets.
 - `blocking_stripping_and_firefox_headers`: checks that blocked and denied requests never reach
   the server.

@@ -8,9 +8,15 @@ name: Release
 #   gh attestation verify brickle-*-x86_64-linux.tar.gz --repo raztocky/gale
 #
 # Brickle never updates itself or checks for updates (see PRIVACY.md).
+#
+# Release tags can't be moved or deleted once pushed, so rehearse first: run
+# this workflow by hand (Actions > Release > Run workflow). That builds, tests
+# and packages the same way, but publishes nothing; the package is kept for a
+# few days as an artifact of the run.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -34,6 +40,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The tag, Cargo.toml's version and the release notes must agree.
+      - name: Version
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref_name }}
+        run: |
+          tag="v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          if [ "$EVENT" = push ] && [ "$REF" != "$tag" ]; then
+            echo "::error::the tag is $REF, but Cargo.toml says $tag"
+            exit 1
+          fi
+          test -s "docs/releases/$tag.md"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       # No build cache here on purpose: a poisoned cache must never end up in
       # a published binary.
       - name: Rust toolchain
@@ -46,29 +66,57 @@ jobs:
         run: cargo build --locked --release
       - name: Package
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
           name="brickle-${TAG}-x86_64-linux"
           mkdir -p "dist/$name"
           mkdir "dist/$name/licenses"
           cp target/release/brickle README.md PRIVACY.md SECURITY.md LICENSE "dist/$name/"
+          cp assets/brickle.desktop assets/brickle.svg "dist/$name/"
           # Licenses of the fonts, crates and Rust standard library in the binary.
           cp assets/fonts/LICENSE-*.txt "dist/$name/licenses/"
           cp assets/fonts/fallback/OFL.txt "dist/$name/licenses/LICENSE-Noto.txt"
           cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "dist/$name/licenses/LICENSE-Rust-library.html"
           python3 -I .github/third-party-licenses.py > "dist/$name/licenses/LICENSE-crates.txt"
-          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          tar -C dist --owner=0 --group=0 --numeric-owner -czf "dist/$name.tar.gz" "$name"
           (cd dist && sha256sum "$name.tar.gz" > SHA256SUMS)
           cat dist/SHA256SUMS
+      - name: Try the package
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          dir="$(mktemp -d)"
+          (cd dist && sha256sum -c SHA256SUMS)
+          tar -C "$dir" -xzf "dist/brickle-${TAG}-x86_64-linux.tar.gz"
+          cd "$dir/brickle-${TAG}-x86_64-linux"
+          test "$(./brickle --version)" = "Brickle ${TAG#v}"
+          ./brickle sandbox-test
+          ./brickle render about:home -o home.png
+      - name: Keep the package (rehearsal)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rehearsal
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+          retention-days: 5
       - name: Attest build provenance
+        if: github.event_name == 'push'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*.tar.gz
       - name: Publish release
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
+          {
+            cat "docs/releases/$TAG.md"
+            printf '\n---\nBuilt by GitHub Actions from %s. To check a download:\n`gh attestation verify brickle-%s-x86_64-linux.tar.gz --repo %s`\n' \
+              "$GITHUB_SHA" "$TAG" "$GITHUB_REPOSITORY"
+          } > notes.md
           gh release create "$TAG" dist/*.tar.gz dist/SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --title "Brickle $TAG" --verify-tag \
-            --notes "Built by GitHub Actions from $GITHUB_SHA. Verify with: gh attestation verify <file> --repo $GITHUB_REPOSITORY"
+            --notes-file notes.md

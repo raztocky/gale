@@ -25,6 +25,7 @@ USAGE:
   brickle js allow|block SITE                       turn JavaScript on or off for a site
   brickle dns [RESOLVER|system]                     show or pick the DNS-over-HTTPS resolver
   brickle sandbox-test                              check the renderer sandbox works here
+  brickle --version                                 print Brickle's version
 
 OPTIONS:
   --strict-sandbox[=seccomp,rlimits,namespaces,landlock]
@@ -179,6 +180,25 @@ fn main() {
     })
 }
 
+/// An option Brickle doesn't have, if there is one (its own are already taken
+/// out of `args`). Without this, a typo would be opened as an address, or a
+/// misspelled `--strict-sandbox` silently ignored.
+fn unknown_option(args: &[String]) -> Option<&str> {
+    let command = args.first().map(String::as_str);
+    if matches!(command, Some("-h" | "--help" | "-V" | "--version")) {
+        return None;
+    }
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if command == Some("render") && matches!(a.as_str(), "-o" | "-w") {
+            it.next(); // its value
+        } else if a.starts_with('-') {
+            return Some(a);
+        }
+    }
+    None
+}
+
 fn network(filters: bool) -> Network {
     if !filters {
         return Network::empty();
@@ -194,6 +214,9 @@ fn network(filters: bool) -> Network {
 }
 
 fn run(args: Vec<String>, sandboxed: bool, filters: bool, panel: bool, js: bool) -> Result<(), String> {
+    if let Some(a) = unknown_option(&args) {
+        return Err(format!("brickle: unknown option {a} (see `brickle --help`)"));
+    }
     let network = |filters: bool| {
         let mut n = network(filters);
         n.js_everywhere = js;
@@ -232,6 +255,10 @@ fn run(args: Vec<String>, sandboxed: bool, filters: bool, panel: bool, js: bool)
         Some("dns") => dns_cmd(&args[1..]),
         Some("-h") | Some("--help") => {
             print!("{USAGE}");
+            Ok(())
+        }
+        Some("-V") | Some("--version") => {
+            println!("Brickle {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         Some("render") => render(&args[1..], sandboxed, network(filters)),

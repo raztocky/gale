@@ -255,6 +255,7 @@ fn no_network_without_a_request_from_you() {
         vec!["dom".into(), page.to_string_lossy().into()],
         vec!["filters".into(), "status".into()],
         vec!["--help".into()],
+        vec!["--version".into()],
     ] {
         let out = brickle(&home)
             .args(&args)
@@ -273,6 +274,31 @@ fn no_network_without_a_request_from_you() {
         0,
         "Brickle made a network connection nobody asked for"
     );
+}
+
+#[test]
+fn a_mistyped_option_is_refused_not_opened_as_an_address() {
+    let home = temp_dir("options");
+    let (proxy, hits) = trap();
+    for args in [
+        &["--verison"][..],
+        &["-v"],
+        &["https://example.com", "--strict-sandbx"],
+        &["dom", "--no-such-option"],
+        &["requests", "https://example.com", "--no-filter"],
+        &["render", "https://example.com", "--width", "800"],
+    ] {
+        let out = brickle(&home)
+            .args(args)
+            .env("HTTPS_PROXY", &proxy)
+            .env("HTTP_PROXY", &proxy)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{args:?} was accepted");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("unknown option -"), "{args:?}: {err}");
+    }
+    assert_eq!(*hits.lock().unwrap(), 0, "a mistyped option caused a request");
 }
 
 #[test]
