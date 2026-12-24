@@ -121,7 +121,7 @@ pub fn parse(text: &str, font_size: f32) -> Option<Gradient> {
 }
 
 /// Split at `sep` outside parentheses.
-fn split_top(s: &str, sep: char) -> Vec<&str> {
+pub(crate) fn split_top(s: &str, sep: char) -> Vec<&str> {
     let (mut out, mut depth, mut start) = (Vec::new(), 0i32, 0);
     for (i, c) in s.char_indices() {
         match c {

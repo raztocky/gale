@@ -241,6 +241,10 @@ pub struct ComputedStyle {
     pub text_align: TextAlign,
     /// `direction: rtl`: text and lines run right to left.
     pub rtl: bool,
+    /// `color-scheme` names dark but not light, so `light-dark()` picks its
+    /// second colour. A page offering both gets light, which is what Brickle
+    /// says you prefer (see `prefers-color-scheme`).
+    pub dark_scheme: bool,
     pub unicode_bidi: UnicodeBidi,
     pub underline: bool,
     pub strike: bool,
@@ -543,6 +547,7 @@ impl ComputedStyle {
             line_height: 16.0 * 1.2,
             text_align: TextAlign::Start,
             rtl: false,
+            dark_scheme: false,
             unicode_bidi: UnicodeBidi::Normal,
             underline: false,
             strike: false,
@@ -621,6 +626,7 @@ impl ComputedStyle {
         s.line_height = self.line_height;
         s.text_align = self.text_align;
         s.rtl = self.rtl;
+        s.dark_scheme = self.dark_scheme;
         s.underline = self.underline;
         s.strike = self.strike;
         s.pre = self.pre;
@@ -1592,14 +1598,26 @@ fn compute(
             _ => None,
         })
         .unwrap_or(parent.rtl);
+    // Which colour `light-dark()` picks.
+    let dark = matched
+        .iter()
+        .rev()
+        .filter(|m| m.decl.name == "color-scheme")
+        .find_map(|m| substitute(&m.decl.values, &vars))
+        .filter(|v| !matches!(v.first(), Some(Value::Keyword(k)) if k == "inherit"))
+        .map_or(parent.dark_scheme, |v| {
+            let names = |s: &str| v.iter().any(|v| matches!(v, Value::Keyword(k) if k == s));
+            names("dark") && !names("light")
+        });
     let mut props: HashMap<String, Vec<Value>> = HashMap::new();
     for m in &matched {
         if m.decl.name.starts_with("--") {
             continue;
         }
-        if !m.decl.values.iter().any(has_var) {
+        if !m.decl.values.iter().any(|v| has_var(v) || has_light_dark(v)) {
             expand(m.decl, &mut props, rtl);
-        } else if let Some(values) = substitute(&m.decl.values, &vars) {
+        } else if let Some(values) = substitute(&m.decl.values, &vars).and_then(|v| pick_light_dark(v, dark))
+        {
             // Before shorthands are expanded, so `margin: var(--m)` works.
             expand(
                 &Declaration {
@@ -1615,6 +1633,7 @@ fn compute(
 
     let mut s = parent.inherit();
     s.vars = vars;
+    s.dark_scheme = dark;
     s.display = Display::Inline;
     let scale = text_scale(ctx);
     let ctxv = Ctx {
@@ -2240,23 +2259,7 @@ fn replace_vars(text: &str, vars: &HashMap<String, Vec<Value>>, depth: usize) ->
     while let Some(at) = rest.find("var(") {
         out.push_str(&rest[..at]);
         let inner_start = at + 4;
-        // The matching `)`.
-        let mut level = 1;
-        let mut end = None;
-        for (i, c) in rest[inner_start..].char_indices() {
-            match c {
-                '(' => level += 1,
-                ')' => {
-                    level -= 1;
-                    if level == 0 {
-                        end = Some(inner_start + i);
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        let end = end?;
+        let end = inner_start + closing_paren(&rest[inner_start..])?;
         let inner = &rest[inner_start..end];
         let (name, fallback) = match inner.split_once(',') {
             Some((n, f)) => (n.trim(), Some(f.trim())),
@@ -2277,6 +2280,63 @@ fn replace_vars(text: &str, vars: &HashMap<String, Vec<Value>>, depth: usize) ->
     }
     out.push_str(rest);
     Some(out)
+}
+
+/// Most `light-dark()`s followed in one value.
+const MAX_LIGHT_DARK: usize = 64;
+
+fn has_light_dark(v: &Value) -> bool {
+    matches!(v, Value::Keyword(k) if k.contains("light-dark("))
+}
+
+/// `values` with each `light-dark(a, b)` replaced by `a`, or `b` if `dark`.
+/// `None` if one doesn't have exactly two colours, or there are too many.
+fn pick_light_dark(values: Vec<Value>, dark: bool) -> Option<Vec<Value>> {
+    let mut out = Vec::new();
+    for v in values {
+        match &v {
+            Value::Keyword(k) if has_light_dark(&v) => {
+                let mut text = k.clone();
+                for n in 0.. {
+                    let Some(at) = text.find("light-dark(") else { break };
+                    if n == MAX_LIGHT_DARK {
+                        return None;
+                    }
+                    let inner = at + "light-dark(".len();
+                    let end = inner + closing_paren(&text[inner..])?;
+                    let args = crate::gradient::split_top(&text[inner..end], ',');
+                    let [light, night] = args[..] else { return None };
+                    let (light, night) = (light.trim(), night.trim());
+                    if light.is_empty() || night.is_empty() {
+                        return None;
+                    }
+                    let pick = if dark { night } else { light };
+                    text = format!("{}{pick}{}", &text[..at], &text[end + 1..]);
+                }
+                out.extend(css::parse_values(&text));
+            }
+            _ => out.push(v),
+        }
+    }
+    Some(out)
+}
+
+/// Where the `)` is that closes a function, in the text after its `(`.
+fn closing_paren(text: &str) -> Option<usize> {
+    let mut level = 1;
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' => level += 1,
+            ')' => {
+                level -= 1;
+                if level == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// A `calc()` result: a plain number, or a length as px plus a percentage.

@@ -4528,6 +4528,65 @@ mod calc_var_tests {
     }
 
     #[test]
+    fn light_dark_picks_by_the_pages_colour_scheme() {
+        let rgb = |c: crate::css::Color| (c.r, c.g, c.b);
+        let (light, dark) = ((0xee, 0xee, 0xee), (0x22, 0x22, 0x22));
+        let bg = |css: &str| rgb(b_style("<div><b>x</b></div>", css).background);
+        // Brickle tells pages you prefer light, so a page offering both is light.
+        for scheme in ["", "normal", "light dark", "dark light", "only light", "light"] {
+            let css = format!("html {{ color-scheme: {scheme} }} b {{ background: light-dark(#eee, #222) }}");
+            assert_eq!(bg(&css), light, "{scheme:?}");
+        }
+        for scheme in ["dark", "only dark", "DARK"] {
+            let css = format!("html {{ color-scheme: {scheme} }} b {{ background: light-dark(#eee, #222) }}");
+            assert_eq!(bg(&css), dark, "{scheme:?}");
+        }
+        // Inherited, and set again further down.
+        let css = "html { color-scheme: dark } div { color-scheme: light } \
+                   b { background-color: light-dark(#eee, #222) }";
+        assert_eq!(bg(css), light);
+        // A variable is worked out where it's used, not where it's set.
+        let css = ":root { --bg: light-dark(#eee, #222); --s: dark } b { color-scheme: var(--s); background: var(--bg) }";
+        assert_eq!(bg(css), dark);
+        let css = ":root { --l: #eee } b { background: light-dark(var(--l), rgb(1, 2, 3)) }";
+        assert_eq!(bg(css), light);
+        // Nested, and inside a shorthand and a gradient.
+        let css = "b { background: light-dark(light-dark(#eee, red), light-dark(red, #222)) }";
+        assert_eq!(bg(css), light);
+        let s = b_style("<b>x</b>", "b { border: 2px solid light-dark(#eee, #222) }");
+        assert_eq!(rgb(s.border_color[0]), light);
+        assert_eq!(s.border_width[0], 2.0);
+        let s = b_style(
+            "<b>x</b>",
+            "b { background: linear-gradient(light-dark(#eee, #222), light-dark(#eee, #222)) }",
+        );
+        let g = s.background_gradient.as_ref().expect("a gradient");
+        assert_eq!(
+            g.stops.iter().map(|s| rgb(s.0)).collect::<Vec<_>>(),
+            [light, light]
+        );
+        // Without exactly two colours it's invalid: the rule before it stands.
+        for bad in [
+            "light-dark(red)",
+            "light-dark(red, red, red)",
+            "light-dark(red,)",
+            "light-dark(",
+        ] {
+            let css = format!("b {{ background: #eee; background: {bad} }}");
+            assert_eq!(bg(&css), light, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn nested_light_dark_cant_blow_up() {
+        let start = std::time::Instant::now();
+        let n = 200_000;
+        let deep = format!("{}red{}", "light-dark(".repeat(n), ",red)".repeat(n));
+        b_style("<b>x</b>", &format!("b {{ background: {deep} }}"));
+        assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+    }
+
+    #[test]
     fn circular_variables_are_invalid_not_endless() {
         // Each refers to the other, or to itself: all invalid, so the
         // property falls back (here, to the inherited colour).
