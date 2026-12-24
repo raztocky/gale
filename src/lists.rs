@@ -148,6 +148,8 @@ fn fetch_list(list: &List, log: &mut dyn FnMut(&str)) -> Result<String, String> 
 
 /// `brickle filters update`.
 pub fn update(log: &mut dyn FnMut(&str)) -> Result<(), String> {
+    // Every download would fail the same way.
+    net::tls_config()?;
     let dir = filters_dir().ok_or("can't find a data directory (is $HOME set?)")?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut failed = 0;

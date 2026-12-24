@@ -589,6 +589,40 @@ fn bad_certificates_are_refused_not_downgraded() {
     assert!(!dom.contains("brickle:proceed"), "no way around it: {dom}");
 }
 
+/// A system without root certificates can't check any site. That's the
+/// system's problem, not the site's: say what to install, contact nobody, and
+/// never take it for a site without HTTPS and offer plain HTTP.
+#[test]
+fn missing_root_certificates_are_explained_not_downgraded() {
+    let home = temp_dir("no-roots");
+    let none = home.join("none.pem");
+    std::fs::write(&none, "").unwrap();
+    let no_certs = home.join("no-certs");
+    std::fs::create_dir(&no_certs).unwrap();
+    let (proxy, hits) = trap();
+    let run = |args: &[&str]| {
+        let out = brickle(&home)
+            .args(args)
+            .env("SSL_CERT_FILE", &none)
+            .env("SSL_CERT_DIR", &no_certs)
+            .env("HTTPS_PROXY", &proxy)
+            .env("HTTP_PROXY", &proxy)
+            .output()
+            .unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        let text = String::from_utf8_lossy(&text).into_owned();
+        assert!(text.contains("ca-certificates"), "{args:?}: {text}");
+        assert!(!text.contains("panicked"), "{args:?}: {text}");
+        assert!(!text.contains("brickle:proceed"), "{args:?} offered HTTP: {text}");
+        out.status.success()
+    };
+    assert!(!run(&["filters", "update"]), "the update can't have worked");
+    run(&["dom", "https://example.com/"]);
+    // Upgraded to HTTPS first, which is where the offer would come from.
+    run(&["dom", "http://example.com/"]);
+    assert_eq!(*hits.lock().unwrap(), 0, "a request was sent");
+}
+
 /// Cookies are worked out again at every redirect hop, and their values
 /// never appear in the request log.
 #[test]

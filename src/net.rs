@@ -66,6 +66,9 @@ pub enum NetError {
     LocalNetwork,
     /// The server's TLS certificate couldn't be verified.
     Certificate(String),
+    /// This system has no root certificates to check a site's with. Says
+    /// nothing about the site, so never a reason to fall back to HTTP.
+    NoRoots,
     /// You pressed Stop.
     Cancelled,
     /// Ran past the request or page deadline.
@@ -78,6 +81,7 @@ impl std::fmt::Display for NetError {
         match self {
             NetError::LocalNetwork => f.write_str(LOCAL_NETWORK_ERR),
             NetError::Certificate(e) => write!(f, "certificate error: {e}"),
+            NetError::NoRoots => f.write_str(NO_ROOTS),
             NetError::Cancelled => f.write_str("stopped"),
             NetError::TimedOut => f.write_str("timed out"),
             NetError::Other(e) => f.write_str(e),
@@ -299,40 +303,45 @@ pub fn is_local_host(host: &str) -> bool {
 /// local-network address.
 pub const LOCAL_NETWORK_ERR: &str = "blocked: resolves to a local network address";
 
+/// The error when this system has no trusted root certificates.
+pub const NO_ROOTS: &str = "this system has no root certificates, so Brickle can't check that any site \
+    is genuine; install the ca-certificates package (such as `sudo apt install ca-certificates`) and try again";
+
 /// Brickle's TLS settings: the same as ureq's own (the aws-lc-rs provider,
 /// TLS 1.2 and 1.3), so the handshake is any rustls client's, plus your
 /// system's trusted roots, revocation checking and no session resumption.
-/// Used for every connection (see `BrickleTls`). Built once.
-pub fn tls_config() -> Arc<rustls::ClientConfig> {
+/// Used for every connection (see `BrickleTls`). Built once, or fails with
+/// [`NO_ROOTS`] and looks again next time.
+pub fn tls_config() -> Result<Arc<rustls::ClientConfig>, &'static str> {
     static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
-    CONFIG
-        .get_or_init(|| {
-            let mut roots = rustls::RootCertStore::empty();
-            let found = rustls_native_certs::load_native_certs();
-            for e in &found.errors {
-                eprintln!("brickle: loading trusted certificates: {e}");
-            }
-            roots.add_parsable_certificates(found.certs);
-            // The standard checks, plus revocation (see `crlite.rs`).
-            let verifier = Arc::new(
-                crate::crlite::Verifier::new(Arc::new(roots)).expect("building the certificate verifier"),
-            );
-            let mut config = rustls::ClientConfig::builder_with_provider(
-                rustls::crypto::aws_lc_rs::default_provider().into(),
-            )
+    if let Some(config) = CONFIG.get() {
+        return Ok(config.clone());
+    }
+    let mut roots = rustls::RootCertStore::empty();
+    let found = rustls_native_certs::load_native_certs();
+    for e in &found.errors {
+        eprintln!("brickle: loading trusted certificates: {e}");
+    }
+    roots.add_parsable_certificates(found.certs);
+    if roots.is_empty() {
+        return Err(NO_ROOTS);
+    }
+    // The standard checks, plus revocation (see `crlite.rs`).
+    let verifier =
+        Arc::new(crate::crlite::Verifier::new(Arc::new(roots)).expect("building the certificate verifier"));
+    let mut config =
+        rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
             .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
             .expect("the aws-lc-rs provider supports TLS 1.2 and 1.3")
             .dangerous()
             .with_custom_certificate_verifier(verifier)
             .with_no_client_auth();
-            // A full handshake every time: a resumed session hands the
-            // server a ticket it issued earlier, which a host embedded on
-            // many sites (a CDN, an analytics server) could use to link your
-            // visits across sites, cookies or not.
-            config.resumption = rustls::client::Resumption::disabled();
-            Arc::new(config)
-        })
-        .clone()
+    // A full handshake every time: a resumed session hands the server a
+    // ticket it issued earlier, which a host embedded on many sites (a CDN,
+    // an analytics server) could use to link your visits across sites,
+    // cookies or not.
+    config.resumption = rustls::client::Resumption::disabled();
+    Ok(CONFIG.get_or_init(|| Arc::new(config)).clone())
 }
 
 /// Wraps connections in TLS with Brickle's own rustls config
@@ -368,7 +377,7 @@ impl<In: ureq::unversioned::transport::Transport> ureq::unversioned::transport::
             .to_string();
         let name = rustls::pki_types::ServerName::try_from(host)
             .map_err(|_| ureq::Error::Tls("invalid host name"))?;
-        let mut conn = rustls::ClientConnection::new(tls_config(), name)?;
+        let mut conn = rustls::ClientConnection::new(tls_config().map_err(ureq::Error::Tls)?, name)?;
         let mut sock = TransportAdapter::new(transport.boxed(), details.current_time.clone());
         sock.set_timeout(details.timeout);
         conn.complete_io(&mut sock)?;
@@ -514,6 +523,7 @@ impl ureq::unversioned::resolver::Resolver for Fixed {
 /// its answer, at most `doh::MAX_RESPONSE` bytes. One connection per
 /// resolver is kept open between lookups.
 pub fn doh_exchange(p: &'static crate::doh::Provider, query: &[u8]) -> Result<Vec<u8>, String> {
+    tls_config()?;
     use std::collections::HashMap;
     use std::sync::Mutex;
     static AGENTS: OnceLock<Mutex<HashMap<&'static str, ureq::Agent>>> = OnceLock::new();
@@ -986,6 +996,10 @@ fn http_get_timeout(
         .unwrap_or_default();
     if public_only && is_local_host(&host) {
         return Err(NetError::LocalNetwork);
+    }
+    // Before the name is even looked up.
+    if scheme(url) == "https" {
+        tls_config().map_err(|_| NetError::NoRoots)?;
     }
     let proxied = proxy_configured() && !bypass_proxy(&host);
     let connect = timeout.min(Duration::from_secs(10));
@@ -1832,8 +1846,8 @@ mod tests {
             Some(HandshakeKind::Resumed),
             "the control should resume"
         );
-        handshake(tls_config());
-        assert_eq!(handshake(tls_config()), Some(HandshakeKind::Full));
+        handshake(tls_config().unwrap());
+        assert_eq!(handshake(tls_config().unwrap()), Some(HandshakeKind::Full));
     }
 
     #[test]

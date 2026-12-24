@@ -148,8 +148,9 @@ name is looked up, so decoys can't hide the real issuer, and a server that sends
 them is refused. Without the data, or for certificates newer than it, sites load as before;
 `brickle filters status` shows how old it is.
 
-*Enforced by:* `https_only_asks_before_using_plain_http` and
-`bad_certificates_are_refused_not_downgraded` in `tests/privacy.rs`.
+*Enforced by:* `https_only_asks_before_using_plain_http`,
+`bad_certificates_are_refused_not_downgraded` and
+`missing_root_certificates_are_explained_not_downgraded` in `tests/privacy.rs`.
 
 ## 6. Content blocking
 

@@ -361,6 +361,8 @@ pub fn lookup(p: &'static Provider, host: &str) -> Result<Vec<IpAddr>, String> {
         }
         // One kind of address is enough (many sites have no IPv6).
         (Ok(Answer::Addrs(a, t)), Err(_)) | (Err(_), Ok(Answer::Addrs(a, t))) if !a.is_empty() => (Ok(a), t),
+        // No resolver would help.
+        (Err(e), _) | (_, Err(e)) if e == crate::net::NO_ROOTS => return Err(e),
         (Err(e), _) | (_, Err(e)) => {
             // Not cached: the network may come back.
             return Err(format!(

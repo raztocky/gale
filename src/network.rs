@@ -1523,11 +1523,12 @@ impl Network {
                     e.upgraded = upgraded;
                     return Fetch::Certificate { host, err };
                 }
-                Err(err @ (NetError::Cancelled | NetError::TimedOut)) => {
+                Err(err @ (NetError::Cancelled | NetError::TimedOut | NetError::NoRoots)) => {
                     let e = self.record(&entry_url, dest, Outcome::Failed(err.to_string()), stripped);
                     e.upgraded = upgraded;
                     return Fetch::Stopped(match err {
                         NetError::Cancelled => "Stopped.".into(),
+                        NetError::NoRoots => format!("{target}: {err}"),
                         _ => format!("{target}: the page took too long to load"),
                     });
                 }
