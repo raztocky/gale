@@ -33,6 +33,9 @@ const SCRIPT_LOAD_LIMIT: Duration = Duration::from_secs(15);
 /// Bytes a renderer running scripts may send per exchange (script
 /// requests carry bodies).
 const SCRIPT_BYTES: usize = 16 * 1024 * 1024;
+/// Bytes of pictures a renderer may hand over for decoding per exchange,
+/// on top of its other messages.
+const IMAGE_BYTES: usize = 64 * 1024 * 1024;
 /// Messages a renderer may send per exchange.
 const MAX_MESSAGES: usize = 2000;
 
@@ -690,35 +693,7 @@ impl Tab {
                 return out;
             }
             Backend::Failed(e) => Err(e.clone()),
-            Backend::Sandboxed(r) => r
-                .send(ToRenderer::Render {
-                    width,
-                    height,
-                    text_scale: self.text_scale,
-                    title_px: self.title_px,
-                })
-                .and_then(|_| {
-                    // SVGs shown larger than they were drawn are drawn again
-                    // at their size, in a sandboxed worker, before the page
-                    // comes back.
-                    let deadline = Instant::now() + RENDERER_TIMEOUT;
-                    let mut redraws = 0;
-                    loop {
-                        match r.recv(deadline, &mut { MAX_FRAME })? {
-                            FromRenderer::Rendered(out) => return Ok(out),
-                            FromRenderer::Decode {
-                                bytes,
-                                want: Some(want),
-                            } if redraws < crate::page::MAX_SVG_REDRAWS => {
-                                redraws += 1;
-                                let got =
-                                    crate::decoder::decode_worker(bytes, Some(want), &r.cancel, deadline);
-                                r.send(ToRenderer::ImageReply(got))?;
-                            }
-                            _ => return Err(r.kill("renderer sent an unexpected message and was killed")),
-                        }
-                    }
-                }),
+            Backend::Sandboxed(r) => r.render(width, height, self.text_scale, self.title_px),
         };
         result.unwrap_or_else(|e| {
             self.backend = Backend::Failed(e.clone());
@@ -903,6 +878,41 @@ impl Renderer {
         }
     }
 
+    /// Have the page laid out and painted.
+    fn render(
+        &mut self,
+        width: f32,
+        height: f32,
+        text_scale: f32,
+        title_px: f32,
+    ) -> Result<Rendered, String> {
+        self.send(ToRenderer::Render {
+            width,
+            height,
+            text_scale,
+            title_px,
+        })?;
+        // SVGs shown larger than they were drawn are drawn again at their
+        // size, in a sandboxed worker, before the page comes back.
+        let deadline = Instant::now() + RENDERER_TIMEOUT;
+        let (mut budget, mut image_budget) = (MAX_FRAME, IMAGE_BYTES);
+        let mut redraws = 0;
+        loop {
+            match self.recv_budgets(deadline, &mut budget, &mut image_budget)? {
+                FromRenderer::Rendered(out) => return Ok(out),
+                FromRenderer::Decode {
+                    bytes,
+                    want: Some(want),
+                } if redraws < crate::page::MAX_SVG_REDRAWS => {
+                    redraws += 1;
+                    let got = crate::decoder::decode_worker(bytes, Some(want), &self.cancel, deadline);
+                    self.send(ToRenderer::ImageReply(got))?;
+                }
+                _ => return Err(self.kill("renderer sent an unexpected message and was killed")),
+            }
+        }
+    }
+
     /// Answer the renderer's requests (files, script requests, cookies)
     /// through `host` until it sends anything else, which is returned.
     fn serve(
@@ -912,7 +922,7 @@ impl Renderer {
         host: &mut dyn Host,
     ) -> Result<FromRenderer, String> {
         let mut budget = budget;
-        let mut image_budget = 64 * 1024 * 1024;
+        let mut image_budget = IMAGE_BYTES;
         let (mut fetches, mut messages) = (0, 0);
         loop {
             messages += 1;
@@ -1032,7 +1042,7 @@ impl Renderer {
     }
 
     /// Wait for the next message, until `deadline`. Each frame is charged to
-    /// `budget`.
+    /// `budget`; pictures to decode aren't allowed.
     fn recv(&mut self, deadline: Instant, budget: &mut usize) -> Result<FromRenderer, String> {
         self.recv_budgets(deadline, budget, &mut 0)
     }
@@ -1125,6 +1135,8 @@ try:
             while True: out.write(f); out.flush()
         elif k == 'decode':
             b = bytes(int(v)); out.write(frame(bytes([20]) + struct.pack('<I', len(b)) + b + struct.pack('<II', 0, 0))); out.flush()
+        elif k == 'redraw':
+            b = bytes(int(v)); out.write(frame(bytes([20]) + struct.pack('<I', len(b)) + b + struct.pack('<II', 9, 9))); out.flush()
         elif k == 'zeros': out.write(bytes(int(v))); out.flush()
         elif k == 'read': read_frame()
         elif k == 'sleep': time.sleep(float(v))
@@ -1401,6 +1413,38 @@ except BrokenPipeError:
             panic!("python3 required for this test");
         };
         assert_eq!(load(&mut r, 5.0, &mut no_fetch).as_deref(), Ok("t"));
+    }
+
+    #[test]
+    fn pictures_drawn_again_while_painting_have_limits() {
+        let draw = |r: &mut Renderer| r.render(100.0, 100.0, 1.0, 0.0);
+        // The most a page may ask for is answered (and here, followed by
+        // something that isn't the painted page).
+        let mut s = vec!["read".to_string()];
+        for _ in 0..crate::page::MAX_SVG_REDRAWS {
+            s.extend(["redraw:1000".into(), "read".into()]);
+        }
+        let mut more = s.clone();
+        s.extend([format!("send:{}", hex(F::Dom("x".into()))), "sleep:5".into()]);
+        let Some(mut r) = fake(&s, Cancel::new()) else {
+            return;
+        };
+        let err = draw(&mut r).unwrap_err();
+        assert!(err.contains("unexpected message"), "{err}");
+        // One more isn't, nor are too many bytes in all.
+        more.extend(["redraw:1000".into(), "sleep:5".into()]);
+        let mut r = fake(&more, Cancel::new()).unwrap();
+        let err = draw(&mut r).unwrap_err();
+        assert!(err.contains("unexpected message"), "{err}");
+        let big = crate::decoder::MAX_INPUT;
+        let mut s = vec!["read".to_string()];
+        for _ in 0..IMAGE_BYTES / big + 1 {
+            s.extend([format!("redraw:{big}"), "read".into()]);
+        }
+        s.push("sleep:5".into());
+        let mut r = fake(&s, Cancel::new()).unwrap();
+        let err = draw(&mut r).unwrap_err();
+        assert!(err.contains("more data than allowed"), "{err}");
     }
 
     #[test]
