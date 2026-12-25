@@ -1609,15 +1609,44 @@ fn compute(
             let names = |s: &str| v.iter().any(|v| matches!(v, Value::Keyword(k) if k == s));
             names("dark") && !names("light")
         });
+    // A declaration's values with everything in them worked out, given what
+    // `currentcolor` is; `None` if that makes it invalid.
+    let work_out = |d: &Declaration, current: Color| {
+        // (An SVG's paint keeps the word: its children may have another
+        // text colour.)
+        let paint = matches!(d.name.as_str(), "fill" | "stroke");
+        substitute(&d.values, &vars)
+            .and_then(|v| pick_light_dark(v, dark))
+            .and_then(|v| fill_colors(v, current, paint))
+    };
+    // The text colour first: `currentcolor` elsewhere means this one, and in
+    // `color` itself the parent's.
+    let mut current = parent.color;
+    for m in matched.iter().filter(|m| m.decl.name == "color") {
+        if let Some(v) = work_out(m.decl, parent.color) {
+            if let Some(Value::Color(c)) = v.first() {
+                current = *c;
+            }
+        }
+    }
     let mut props: HashMap<String, Vec<Value>> = HashMap::new();
     for m in &matched {
         if m.decl.name.starts_with("--") {
             continue;
         }
-        if !m.decl.values.iter().any(|v| has_var(v) || has_light_dark(v)) {
-            expand(m.decl, &mut props, rtl);
-        } else if let Some(values) = substitute(&m.decl.values, &vars).and_then(|v| pick_light_dark(v, dark))
+        let current = if m.decl.name == "color" {
+            parent.color
+        } else {
+            current
+        };
+        if !m
+            .decl
+            .values
+            .iter()
+            .any(|v| has_var(v) || has_light_dark(v) || has_open_color(v))
         {
+            expand(m.decl, &mut props, rtl);
+        } else if let Some(values) = work_out(m.decl, current) {
             // Before shorthands are expanded, so `margin: var(--m)` works.
             expand(
                 &Declaration {
@@ -2321,6 +2350,31 @@ fn pick_light_dark(values: Vec<Value>, dark: bool) -> Option<Vec<Value>> {
     Some(out)
 }
 
+/// Is there a colour in `v` that depends on the text colour, or a colour
+/// function that couldn't be worked out so far?
+fn has_open_color(v: &Value) -> bool {
+    matches!(v, Value::Keyword(k) if crate::color::is_function(k) || k.contains("currentcolor"))
+}
+
+/// `values` with those colours filled in. `None` if one is invalid, so that
+/// a declaration before this one stands. A plain `currentcolor` stays as it
+/// is if `keep_word`.
+fn fill_colors(values: Vec<Value>, current: Color, keep_word: bool) -> Option<Vec<Value>> {
+    values
+        .into_iter()
+        .map(|v| match &v {
+            Value::Keyword(k) if crate::color::is_function(k) => {
+                crate::color::parse(k, Some(current)).map(Value::Color)
+            }
+            Value::Keyword(k) if k == "currentcolor" && !keep_word => Some(Value::Color(current)),
+            Value::Keyword(k) if k.contains("gradient(") && k.contains("currentcolor") => Some(
+                Value::Keyword(k.replace("currentcolor", &Value::Color(current).to_css())),
+            ),
+            _ => Some(v),
+        })
+        .collect()
+}
+
 /// Where the `)` is that closes a function, in the text after its `(`.
 fn closing_paren(text: &str) -> Option<usize> {
     let mut level = 1;
@@ -2515,6 +2569,10 @@ impl CalcParser<'_> {
             b"pt" => Calc::Len(n * 4.0 / 3.0, 0.0),
             b"vw" => Calc::Len(n * self.viewport.0 / 100.0, 0.0),
             b"vh" => Calc::Len(n * self.viewport.1 / 100.0, 0.0),
+            b"deg" => Calc::Num(n),
+            b"grad" => Calc::Num(n * 0.9),
+            b"rad" => Calc::Num(n.to_degrees()),
+            b"turn" => Calc::Num(n * 360.0),
             _ => return None,
         })
     }
@@ -2543,6 +2601,16 @@ fn eval_calc(text: &str, font_size: f32, viewport: (f32, f32)) -> Option<Calc> {
         Calc::Len(a, b) => a.is_finite() && b.is_finite(),
     };
     (p.i == text.len() && finite).then_some(v)
+}
+
+/// A `calc()`-like value without lengths, such as in a colour: the number
+/// (an angle's in degrees), and whether it's a percentage.
+pub(crate) fn calc_number(text: &str) -> Option<(f32, bool)> {
+    match eval_calc(text, 0.0, (0.0, 0.0))? {
+        Calc::Num(n) => Some((n, false)),
+        Calc::Len(0.0, p) => Some((p, true)),
+        Calc::Len(..) => None,
+    }
 }
 
 struct Ctx<'p> {

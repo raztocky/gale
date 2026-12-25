@@ -1467,32 +1467,13 @@ fn parse_value_token(tok: &str) -> Option<Value> {
     if let Some(hex) = lower.strip_prefix('#') {
         return parse_hex(hex).map(Value::Color);
     }
-    if let Some(args) = lower.strip_prefix("rgb(").or_else(|| lower.strip_prefix("rgba(")) {
-        let nums: Vec<f32> = args
-            .trim_end_matches(')')
-            .split(|c: char| c == ',' || c == '/' || c.is_whitespace())
-            .filter(|s| !s.is_empty())
-            .filter_map(|s| {
-                if let Some(p) = s.strip_suffix('%') {
-                    p.parse::<f32>().ok().map(|v| v / 100.0 * 255.0)
-                } else {
-                    s.parse().ok()
-                }
-            })
-            .collect();
-        if nums.len() >= 3 {
-            let a = nums
-                .get(3)
-                .map(|a| if *a <= 1.0 { a * 255.0 } else { *a })
-                .unwrap_or(255.0);
-            return Some(Value::Color(Color {
-                r: nums[0].clamp(0.0, 255.0) as u8,
-                g: nums[1].clamp(0.0, 255.0) as u8,
-                b: nums[2].clamp(0.0, 255.0) as u8,
-                a: a.clamp(0.0, 255.0) as u8,
-            }));
-        }
-        return None;
+    if crate::color::is_function(&lower) {
+        // Those with `var()` or `currentcolor` in them (or that make no
+        // sense) are left for when styles are computed.
+        return Some(match crate::color::parse(&lower, None) {
+            Some(c) => Value::Color(c),
+            None => Value::Keyword(lower),
+        });
     }
     if lower.contains('(') {
         // calc(), var() and the like are worked out when computing styles;
@@ -1519,6 +1500,8 @@ fn parse_value_token(tok: &str) -> Option<Value> {
                 "ex" | "ch" => Value::Length(n * 0.5, Unit::Em),
                 // Grid fractions, read by `grid-template-columns`.
                 "fr" => Value::Keyword(lower),
+                // Angles, kept for variables used in a colour or gradient.
+                "deg" | "grad" | "rad" | "turn" => Value::Keyword(lower),
                 _ => return None,
             });
         }
@@ -1529,7 +1512,7 @@ fn parse_value_token(tok: &str) -> Option<Value> {
     Some(Value::Keyword(lower))
 }
 
-fn parse_hex(hex: &str) -> Option<Color> {
+pub(crate) fn parse_hex(hex: &str) -> Option<Color> {
     // Byte-slicing below assumes ASCII (found by fuzzing).
     if !hex.is_ascii() {
         return None;
@@ -1554,7 +1537,7 @@ fn parse_hex(hex: &str) -> Option<Color> {
     }
 }
 
-fn named_color(name: &str) -> Option<Color> {
+pub(crate) fn named_color(name: &str) -> Option<Color> {
     let (r, g, b) = match name {
         "black" => (0, 0, 0),
         "white" => (255, 255, 255),
@@ -1831,7 +1814,7 @@ mod tests {
                 r: 10,
                 g: 20,
                 b: 30,
-                a: 127
+                a: 128
             })]
         );
     }

@@ -4578,6 +4578,69 @@ mod calc_var_tests {
     }
 
     #[test]
+    fn colour_functions_in_stylesheets() {
+        let rgba = |c: crate::css::Color| (c.r, c.g, c.b, c.a);
+        let bg = |css: &str| rgba(b_style("<div><b>x</b></div>", css).background);
+        let (green, half_red) = ((0, 128, 0, 255), (255, 0, 0, 128));
+        for css in [
+            "b { background: hsl(120, 100%, 25%) }",
+            "b { background-color: oklch(51.975% 0.17686 142.495) }",
+            // The ways sites keep parts of a colour in variables.
+            ":root { --c: 120 100% 25% } b { background: hsl(var(--c)) }",
+            ":root { --h: 120deg } b { background: hsl(var(--h) 100% 25%) }",
+            ":root { --h: 60 } b { background: hsl(calc(var(--h) * 2deg) 100% 25%) }",
+            ":root { --rgb: 0, 128, 0 } b { background: rgba(var(--rgb), 1) }",
+            ":root { --c: hsl(var(--h, 120) 100% 25%) } b { background: var(--c) }",
+            "b { background: light-dark(hsl(120 100% 25%), red) }",
+            // Invalid or unknown colours leave the one before in place.
+            "b { background: green; background: hsl(oops) }",
+            "b { background: green; background: color(display-p3 1 0 0) }",
+            "b { background: green; background: rgb(from red r g b) }",
+            "b { background: green; background: color-mix(in srgb, var(--none, oops), red) }",
+        ] {
+            assert_eq!(bg(css), green, "{css}");
+        }
+        for css in [
+            "b { background: color-mix(in oklab, red 50%, transparent) }",
+            ":root { --c: red; --p: 50% } b { background: color-mix(in oklab, var(--c) var(--p), transparent) }",
+            ":root { --rgb: 255, 0, 0; --o: 0.5 } b { background: rgba(var(--rgb), var(--o)) }",
+            ":root { --c: 0 100% 50% } b { background: hsl(var(--c) / 0.5) }",
+            ":root { --c: 0 100% 50% / 0.5 } b { background: hsl(var(--c)) }",
+        ] {
+            assert_eq!(bg(css), half_red, "{css}");
+        }
+    }
+
+    #[test]
+    fn current_colour_is_the_elements_text_colour() {
+        let rgb = |c: crate::css::Color| (c.r, c.g, c.b);
+        let mix = "color-mix(in srgb, currentcolor 50%, black)";
+        // Whichever comes first, and in a variable set further up.
+        for css in [
+            format!("b {{ background: {mix}; color: white }}"),
+            format!(":root {{ --m: {mix} }} div {{ color: red }} b {{ color: white; background: var(--m) }}"),
+        ] {
+            let s = b_style("<div><b>x</b></div>", &css);
+            assert_eq!(rgb(s.background), (128, 128, 128), "{css}");
+        }
+        // In `color` itself it's the parent's.
+        let css =
+            format!("div {{ color: white }} b {{ color: red; color: {mix}; background: currentColor }}");
+        let s = b_style("<div><b>x</b></div>", &css);
+        assert_eq!(rgb(s.color), (128, 128, 128));
+        assert_eq!(rgb(s.background), (128, 128, 128));
+        let css = "b { color: red; border: 1px solid; border-color: currentcolor; \
+                   background: linear-gradient(currentcolor, hsl(120 100% 25%)) }";
+        let s = b_style("<b>x</b>", css);
+        assert_eq!(rgb(s.border_color[0]), (255, 0, 0));
+        let g = s.background_gradient.as_ref().expect("a gradient");
+        assert_eq!(
+            g.stops.iter().map(|s| rgb(s.0)).collect::<Vec<_>>(),
+            [(255, 0, 0), (0, 128, 0)]
+        );
+    }
+
+    #[test]
     fn nested_light_dark_cant_blow_up() {
         let start = std::time::Instant::now();
         let n = 200_000;
