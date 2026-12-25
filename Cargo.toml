@@ -1,6 +1,6 @@
 [package]
 name = "brickle"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "A tiny web browser engine written from scratch"
 license = "GPL-3.0-or-later"
