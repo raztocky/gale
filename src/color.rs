@@ -12,6 +12,22 @@ const MAX_DEPTH: usize = 8;
 /// sRGB, 0..=1 when a screen can show it, and alpha.
 type Rgba = ([f64; 3], f64);
 
+/// How colours are mixed: in which space and, if that has hues, which way
+/// around the colour wheel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Method {
+    space: Space,
+    way: Way,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Way {
+    Shorter,
+    Longer,
+    Increasing,
+    Decreasing,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Space {
     Srgb,
@@ -179,30 +195,13 @@ fn mix(args: &str, current: Option<Color>, depth: usize) -> Option<Rgba> {
         return None;
     }
     let args: Vec<&str> = split_top(args, ',').into_iter().map(str::trim).collect();
-    let (method, one, two) = match args[..] {
-        [method, one, two] => (method.strip_prefix("in ")?, one, two),
-        [one, two] => ("oklab", one, two),
+    let (how, one, two) = match args[..] {
+        [how, one, two] => (method(how.strip_prefix("in ")?)?, one, two),
+        [one, two] => (method("oklab")?, one, two),
         _ => return None,
     };
-    let words: Vec<&str> = method.split_whitespace().collect();
-    let (space, way) = match words[..] {
-        [space] => (space, "shorter"),
-        [space, way, "hue"] => (space, way),
-        _ => return None,
-    };
-    let space = match space {
-        "srgb" => Space::Srgb,
-        "srgb-linear" => Space::SrgbLinear,
-        s => self::space(s)?,
-    };
-    let hue_at = match space {
-        Space::Hsl | Space::Hwb => Some(0),
-        Space::Lch | Space::Oklch => Some(2),
-        _ if words.len() > 1 => return None,
-        _ => None,
-    };
-    let ((rgb1, a1), p1) = mix_part(one, current, depth)?;
-    let ((rgb2, a2), p2) = mix_part(two, current, depth)?;
+    let (c1, p1) = mix_part(one, current, depth)?;
+    let (c2, p2) = mix_part(two, current, depth)?;
     let (p1, p2) = match (p1, p2) {
         (None, None) => (50.0, 50.0),
         (Some(p), None) => (p, 100.0 - p),
@@ -213,22 +212,80 @@ fn mix(args: &str, current: Option<Color>, depth: usize) -> Option<Rgba> {
     if sum <= 0.0 {
         return None;
     }
-    let (w1, w2) = (p1 / sum, p2 / sum);
+    let (rgb, alpha) = blend(how, c1, c2, p2 / sum);
+    // Percentages that add up to less than 100 leave the rest see-through.
+    Some((rgb, alpha * (sum / 100.0).min(1.0)))
+}
+
+/// `<space> [<which way> hue]`, as written after `in`.
+pub fn method(text: &str) -> Option<Method> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let (name, way) = match words[..] {
+        [name] => (name, None),
+        [name, way, "hue"] => (name, Some(way)),
+        _ => return None,
+    };
+    let space = match name {
+        "srgb" => Space::Srgb,
+        "srgb-linear" => Space::SrgbLinear,
+        "hsla" => return None,
+        name => space(name)?,
+    };
+    let way = match way {
+        None => Way::Shorter,
+        Some(_) if hue_at(space).is_none() => return None,
+        Some("shorter") => Way::Shorter,
+        Some("longer") => Way::Longer,
+        Some("increasing") => Way::Increasing,
+        Some("decreasing") => Way::Decreasing,
+        Some(_) => return None,
+    };
+    Some(Method { space, way })
+}
+
+/// Which of a space's three numbers is a hue, if any.
+fn hue_at(space: Space) -> Option<usize> {
+    match space {
+        Space::Hsl | Space::Hwb => Some(0),
+        Space::Lch | Space::Oklch => Some(2),
+        _ => None,
+    }
+}
+
+/// The colours from `a` to `b` in `steps` equal steps, both ends included.
+/// Red, green and blue as shares of 255 times their alpha, and alpha 0..=255.
+pub fn ramp(how: Method, a: Color, b: Color, steps: usize) -> Vec<[f32; 4]> {
+    (0..=steps)
+        .map(|i| {
+            let ([r, g, b], alpha) = blend(how, exact(a), exact(b), i as f64 / steps.max(1) as f64);
+            let ch = |v: f64| (v.clamp(0.0, 1.0) * alpha * 255.0) as f32;
+            [ch(r), ch(g), ch(b), (alpha * 255.0) as f32]
+        })
+        .collect()
+}
+
+fn exact(c: Color) -> Rgba {
+    let f = |v: u8| v as f64 / 255.0;
+    ([f(c.r), f(c.g), f(c.b)], f(c.a))
+}
+
+/// The colour `w` (0..=1) of the way from one to the other.
+fn blend(how: Method, (rgb1, a1): Rgba, (rgb2, a2): Rgba, w: f64) -> Rgba {
+    let Method { space, way } = how;
     let (c1, c2) = (from_srgb(space, rgb1), from_srgb(space, rgb2));
-    let alpha = a1 * w1 + a2 * w2;
+    let alpha = a1 * (1.0 - w) + a2 * w;
     let mut out = [0.0; 3];
     for i in 0..3 {
-        out[i] = if hue_at == Some(i) {
-            mix_hues(c1[i], c2[i], w2, way)?
+        out[i] = if hue_at(space) == Some(i) {
+            mix_hues(c1[i], c2[i], w, way)
         } else if alpha > 0.0 {
             // Weighted by alpha, so `transparent` adds no black.
-            (c1[i] * a1 * w1 + c2[i] * a2 * w2) / alpha
+            (c1[i] * a1 * (1.0 - w) + c2[i] * a2 * w) / alpha
         } else {
             0.0
         };
     }
-    // Percentages that add up to less than 100 leave the rest see-through.
-    Some((to_srgb(space, out), alpha * (sum / 100.0).min(1.0)))
+    (to_srgb(space, out), alpha)
 }
 
 /// One colour of a `color-mix()`, and its percentage.
@@ -254,30 +311,28 @@ fn mix_part(text: &str, current: Option<Color>, depth: usize) -> Option<(Rgba, O
         None if colour == "currentcolor" => current?,
         None => css::named_color(colour)?,
     };
-    let f = |v: u8| v as f64 / 255.0;
-    Some((([f(c.r), f(c.g), f(c.b)], f(c.a)), p))
+    Some((exact(c), p))
 }
 
 /// The hue `w` of the way from `a` to `b`. A grey has no hue (NaN): the
 /// other colour's is used.
-fn mix_hues(a: f64, b: f64, w: f64, way: &str) -> Option<f64> {
+fn mix_hues(a: f64, b: f64, w: f64, way: Way) -> f64 {
     let d = b - a;
     let d = match way {
-        "shorter" if d > 180.0 => d - 360.0,
-        "shorter" if d < -180.0 => d + 360.0,
-        "longer" if d > 0.0 && d < 180.0 => d - 360.0,
-        "longer" if d > -180.0 && d <= 0.0 => d + 360.0,
-        "increasing" if d < 0.0 => d + 360.0,
-        "decreasing" if d > 0.0 => d - 360.0,
-        "shorter" | "longer" | "increasing" | "decreasing" => d,
-        _ => return None,
+        Way::Shorter if d > 180.0 => d - 360.0,
+        Way::Shorter if d < -180.0 => d + 360.0,
+        Way::Longer if d > 0.0 && d < 180.0 => d - 360.0,
+        Way::Longer if d > -180.0 && d <= 0.0 => d + 360.0,
+        Way::Increasing if d < 0.0 => d + 360.0,
+        Way::Decreasing if d > 0.0 => d - 360.0,
+        _ => d,
     };
-    Some(match (a.is_nan(), b.is_nan()) {
+    match (a.is_nan(), b.is_nan()) {
         (true, true) => 0.0,
         (true, false) => b,
         (false, true) => a,
         (false, false) => (a + d * w).rem_euclid(360.0),
-    })
+    }
 }
 
 /// sRGB's curve, undone (and the other way, below).

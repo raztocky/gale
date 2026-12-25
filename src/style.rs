@@ -1575,7 +1575,9 @@ fn compute(
     if !customs.is_empty() {
         let mut map = (*vars).clone();
         for d in customs {
-            match substitute(&d.values, &map) {
+            // (`initial` means not set at all.)
+            let unset = matches!(&d.values[..], [Value::Keyword(k)] if k == "initial");
+            match substitute(&d.values, &map).filter(|_| !unset) {
                 Some(v) if map.len() < MAX_VARS || map.contains_key(&d.name) => {
                     map.insert(d.name.clone(), v);
                 }

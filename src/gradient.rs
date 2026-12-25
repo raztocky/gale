@@ -2,6 +2,7 @@
 //! `repeating-` forms, parsed when computing styles and drawn into a
 //! bitmap in the renderer, which then paints it like a background image.
 
+use crate::color::{self, Method};
 use crate::css::{self, Color, Unit, Value};
 use crate::image::Bitmap;
 use crate::style::Len;
@@ -11,6 +12,8 @@ pub const MAX_STOPS: usize = 64;
 /// Longest side of a gradient's bitmap; bigger boxes stretch it, which a
 /// smooth gradient hides.
 pub const MAX_SIDE: u32 = 512;
+/// Steps worked out between two stops mixed in another space than sRGB.
+const STEPS: usize = 32;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shape {
@@ -42,6 +45,8 @@ pub struct Gradient {
     /// missing position is worked out from its neighbours.
     pub stops: Vec<(Color, Option<Len>)>,
     pub repeating: bool,
+    /// The colour space given for mixing (`in oklab`), if any.
+    pub method: Option<Method>,
 }
 
 /// Parse a gradient function as written (lowercased), with `em` lengths in
@@ -71,7 +76,12 @@ pub fn parse(text: &str, font_size: f32) -> Option<Gradient> {
     // Unless it starts with a colour, the first argument says which way the
     // gradient goes, and has to make sense.
     let is_stop = matches!(css::parse_values(first).first(), Some(Value::Color(_)));
-    let shape = match (linear, is_stop) {
+    let (direction, method) = if is_stop {
+        (String::new(), None)
+    } else {
+        take_method(first)?
+    };
+    let shape = match (linear, direction.is_empty()) {
         (true, true) => Shape::Linear {
             angle: 180.0,
             corner: None,
@@ -81,8 +91,8 @@ pub fn parse(text: &str, font_size: f32) -> Option<Gradient> {
             size: Size::FarthestCorner,
             at: (Len::Percent(50.0), Len::Percent(50.0)),
         },
-        (true, false) => linear_direction(first)?,
-        (false, false) => radial_shape(first, &len)?,
+        (true, false) => linear_direction(&direction)?,
+        (false, false) => radial_shape(&direction, &len)?,
     };
     if !is_stop {
         args.next();
@@ -117,7 +127,24 @@ pub fn parse(text: &str, font_size: f32) -> Option<Gradient> {
         shape,
         stops,
         repeating,
+        method,
     })
+}
+
+/// A gradient's first argument without the `in <space> [<which way> hue]`
+/// it may have before or after the direction, and what that said.
+fn take_method(arg: &str) -> Option<(String, Option<Method>)> {
+    let mut words: Vec<&str> = arg.split_whitespace().collect();
+    let Some(at) = words.iter().position(|w| *w == "in") else {
+        return Some((words.join(" "), None));
+    };
+    let n = if words.get(at + 3) == Some(&"hue") { 4 } else { 2 };
+    if at + n > words.len() {
+        return None;
+    }
+    let method = color::method(&words[at + 1..at + n].join(" "))?;
+    words.drain(at..at + n);
+    Some((words.join(" "), Some(method)))
 }
 
 /// Split at `sep` outside parentheses.
@@ -335,6 +362,16 @@ pub fn render(g: &Gradient, w: f32, h: f32) -> Option<Bitmap> {
         .zip(&g.stops)
         .map(|(p, (c, _))| (p.unwrap_or(0.0), premul(*c)))
         .collect();
+    // Mixed in another space, the colours between two stops don't lie on a
+    // straight line: follow it in small steps.
+    let ramps: Vec<Vec<Rgba>> = match g.method {
+        Some(m) => g
+            .stops
+            .windows(2)
+            .map(|w| color::ramp(m, w[0].0, w[1].0, STEPS))
+            .collect(),
+        None => Vec::new(),
+    };
     let (lo, hi) = (stops[0].0, stops[n - 1].0);
     let period = hi - lo;
     let color_at = |t: f32| -> Rgba {
@@ -346,10 +383,18 @@ pub fn render(g: &Gradient, w: f32, h: f32) -> Option<Bitmap> {
         if t <= stops[0].0 {
             return stops[0].1;
         }
-        for win in stops.windows(2) {
+        for (i, win) in stops.windows(2).enumerate() {
             let ((pa, ca), (pb, cb)) = (win[0], win[1]);
             if t <= pb {
                 let f = if pb > pa { (t - pa) / (pb - pa) } else { 1.0 };
+                let (ca, cb, f) = match ramps.get(i) {
+                    Some(r) => {
+                        let at = f.clamp(0.0, 1.0) * STEPS as f32;
+                        let step = (at as usize).min(STEPS - 1);
+                        (r[step], r[step + 1], at - step as f32)
+                    }
+                    None => (ca, cb, f),
+                };
                 return std::array::from_fn(|k| ca[k] + (cb[k] - ca[k]) * f);
             }
         }
@@ -464,6 +509,68 @@ mod tests {
         let g = parse("linear-gradient(red, blue)", 16.0).unwrap();
         let b = render(&g, 10.0, 100.0).unwrap();
         assert!(px(&b, 5, 0)[0] > 240 && px(&b, 5, 99)[2] > 240);
+    }
+
+    #[test]
+    fn mixed_in_the_colour_space_asked_for() {
+        let mid = |text: &str| {
+            let g = parse(text, 16.0).unwrap_or_else(|| panic!("{text}"));
+            px(&render(&g, 101.0, 1.0).unwrap(), 50, 0)
+        };
+        let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1);
+        // Halfway, it's what `color-mix()` gives.
+        for (how, want) in [
+            ("in srgb", [128, 0, 128, 255]),
+            ("in oklab", [140, 83, 162, 255]),
+            ("in hsl", [255, 0, 255, 255]),
+            ("in hsl longer hue", [0, 255, 0, 255]),
+        ] {
+            // Before or after the direction.
+            for dir in [
+                format!("to right {how}"),
+                format!("{how} to right"),
+                format!("90deg {how}"),
+            ] {
+                let got = mid(&format!("linear-gradient({dir}, red, blue)"));
+                assert!(near(got, want), "{dir}: {got:?}");
+            }
+        }
+        // The ends are the stops' own colours, and fading out keeps the colour.
+        let g = parse("linear-gradient(to right in oklch, #369 50%, #963 50%)", 16.0).unwrap();
+        let b = render(&g, 100.0, 1.0).unwrap();
+        assert!(near(px(&b, 0, 0), [0x33, 0x66, 0x99, 255]) && near(px(&b, 99, 0), [0x99, 0x66, 0x33, 255]));
+        assert!(near(
+            mid("linear-gradient(to right in oklab, transparent, red)"),
+            [255, 0, 0, 128]
+        ));
+        // Without a direction, and in radial gradients.
+        let g = parse("linear-gradient(in oklab, red, blue)", 16.0).unwrap();
+        assert_eq!(g.shape, parse("linear-gradient(red, blue)", 16.0).unwrap().shape);
+        for (a, b) in [
+            ("in oklab", ""),
+            ("circle at top left in oklch", "circle at top left,"),
+            ("in oklch longer hue circle at 10% 20%", "circle at 10% 20%,"),
+        ] {
+            let g = parse(&format!("radial-gradient({a}, red, blue)"), 16.0).unwrap();
+            assert!(g.method.is_some());
+            let plain = parse(&format!("radial-gradient({b} red, blue)"), 16.0).unwrap();
+            assert_eq!(g.shape, plain.shape, "{a}");
+        }
+        for bad in [
+            "in",
+            "in nowhere",
+            "to right in",
+            "in oklab in oklab",
+            "in oklab longer hue",
+            "in hsl sideways hue",
+            "in hsl longer",
+        ] {
+            assert_eq!(
+                parse(&format!("linear-gradient({bad}, red, blue)"), 16.0),
+                None,
+                "{bad}"
+            );
+        }
     }
 
     #[test]

@@ -4612,6 +4612,34 @@ mod calc_var_tests {
     }
 
     #[test]
+    fn gradients_as_tailwind_writes_them() {
+        // Its variables start out as `initial`, which means not set at all.
+        let css = "@layer properties { @supports (color: red) { *, :before { \
+              --tw-gradient-position: initial; --tw-gradient-from: #0000; --tw-gradient-to: #0000; \
+              --tw-gradient-stops: initial; --tw-gradient-via-stops: initial; \
+              --tw-gradient-from-position: 0%; --tw-gradient-to-position: 100% } } } \
+            .bg { --tw-gradient-position: to right in oklab; \
+              background-image: linear-gradient(var(--tw-gradient-stops)) } \
+            .from { --tw-gradient-from: oklch(62.796% .25768 29.234); \
+              --tw-gradient-stops: var(--tw-gradient-via-stops, var(--tw-gradient-position), \
+              var(--tw-gradient-from) var(--tw-gradient-from-position), \
+              var(--tw-gradient-to) var(--tw-gradient-to-position)) } \
+            .to { --tw-gradient-to: hotpink; \
+              --tw-gradient-stops: var(--tw-gradient-via-stops, var(--tw-gradient-position), \
+              var(--tw-gradient-from) var(--tw-gradient-from-position), \
+              var(--tw-gradient-to) var(--tw-gradient-to-position)) }";
+        let s = b_style("<b class='bg from to'>x</b>", css);
+        let g = s.background_gradient.as_ref().expect("a gradient");
+        assert!(g.method.is_some());
+        let stops: Vec<_> = g.stops.iter().map(|s| (s.0.r, s.0.g, s.0.b, s.0.a)).collect();
+        assert_eq!(stops, [(255, 0, 0, 255), (255, 105, 180, 255)]);
+        // Unset, a variable from further up is gone too.
+        let css = "div { --c: red } b { --c: initial; color: var(--c, green) }";
+        let s = b_style("<div><b>x</b></div>", css);
+        assert_eq!((s.color.r, s.color.g, s.color.b), (0, 128, 0));
+    }
+
+    #[test]
     fn current_colour_is_the_elements_text_colour() {
         let rgb = |c: crate::css::Color| (c.r, c.g, c.b);
         let mix = "color-mix(in srgb, currentcolor 50%, black)";
