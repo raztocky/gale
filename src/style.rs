@@ -1631,7 +1631,7 @@ fn compute(
             }
         }
     }
-    let mut props: HashMap<String, Vec<Value>> = HashMap::new();
+    let mut props = Props::default();
     for m in &matched {
         if m.decl.name.starts_with("--") {
             continue;
@@ -1705,7 +1705,7 @@ fn compute(
     }
     let fs = s.font_size;
 
-    for (name, vals) in &props {
+    for (name, vals) in props.in_order() {
         let first = vals.first();
         let kw = match first {
             Some(Value::Keyword(k)) => k.as_str(),
@@ -1714,7 +1714,7 @@ fn compute(
         if kw == "inherit" {
             continue;
         }
-        match name.as_str() {
+        match name {
             "display" => {
                 s.is_grid = matches!(kw, "grid" | "inline-grid");
                 s.display = match kw {
@@ -1888,7 +1888,7 @@ fn compute(
                     _ => s.text_align,
                 }
             }
-            "text-decoration" | "text-decoration-line" => {
+            "text-decoration-line" => {
                 let has = |w: &str| vals.iter().any(|v| matches!(v, Value::Keyword(k) if k == w));
                 if has("none") {
                     s.underline = false;
@@ -1995,7 +1995,7 @@ fn compute(
             "grid-template-rows" | "grid-auto-rows" | "grid-auto-columns" => {
                 let text: Vec<String> = vals.iter().map(|v| v.to_css()).collect();
                 let t = GridTemplate::parse(&text.join(" "), fs, ctxv.rem).map(Rc::new);
-                match name.as_str() {
+                match name {
                     "grid-template-rows" => s.grid_rows = t,
                     "grid-auto-rows" => s.grid_auto_rows = t,
                     _ => s.grid_auto_columns = t,
@@ -2022,7 +2022,7 @@ fn compute(
                 } else {
                     &mut s.grid_column
                 };
-                match name.as_str() {
+                match name {
                     "grid-column" | "grid-row" => {
                         // `a / b`; `a` alone is `a / auto`, but a span stays one.
                         let at = |i: usize| lines.get(i).copied().unwrap_or(GridLine::Auto);
@@ -2117,7 +2117,7 @@ fn compute(
                     _ => None,
                 }
             }
-            "overflow" | "overflow-x" | "overflow-y" => {
+            "overflow-x" | "overflow-y" => {
                 if matches!(kw, "hidden" | "auto" | "scroll" | "clip") {
                     s.contain_floats = true;
                     s.overflow_clip = true;
@@ -2139,14 +2139,14 @@ fn compute(
             "max-width" => s.max_width = ctxv.len(first, fs),
             _ => {
                 for (i, side) in ["top", "right", "bottom", "left"].iter().enumerate() {
-                    if name == &format!("margin-{side}") {
+                    if name == format!("margin-{side}") {
                         s.margin[i] = ctxv.len(first, fs);
-                    } else if name == &format!("padding-{side}") {
+                    } else if name == format!("padding-{side}") {
                         s.padding[i] = match ctxv.len(first, fs) {
                             Len::Auto => Len::Px(0.0),
                             l => l,
                         };
-                    } else if name == &format!("border-{side}-width") {
+                    } else if name == format!("border-{side}-width") {
                         s.border_width[i] = match first {
                             Some(Value::Keyword(k)) => match k.as_str() {
                                 "thin" => 1.0,
@@ -2157,7 +2157,7 @@ fn compute(
                             Some(v) => ctxv.length(v, fs).unwrap_or(0.0),
                             None => 0.0,
                         };
-                    } else if name == &format!("border-{side}-color") {
+                    } else if name == format!("border-{side}-color") {
                         if let Some(Value::Color(c)) = first {
                             s.border_color[i] = *c;
                         }
@@ -2716,9 +2716,43 @@ fn physical(name: &str, rtl: bool) -> Option<Vec<String>> {
     None
 }
 
+/// An element's declarations by property. They're applied in the order the
+/// cascade set them, so that where two set the same thing (`grid-row` and
+/// `grid-row-start`), the later one always wins.
+#[derive(Default)]
+struct Props {
+    map: HashMap<String, (usize, Vec<Value>)>,
+    sets: usize,
+}
+
+impl Props {
+    fn insert(&mut self, name: String, values: Vec<Value>) {
+        self.sets += 1;
+        self.map.insert(name, (self.sets, values));
+    }
+
+    fn get(&self, name: &str) -> Option<&Vec<Value>> {
+        self.map.get(name).map(|(_, v)| v)
+    }
+
+    fn contains_key(&self, name: &str) -> bool {
+        self.map.contains_key(name)
+    }
+
+    fn remove(&mut self, name: &str) {
+        self.map.remove(name);
+    }
+
+    fn in_order(&self) -> Vec<(&str, &Vec<Value>)> {
+        let mut all: Vec<_> = self.map.iter().map(|(n, (at, v))| (*at, n.as_str(), v)).collect();
+        all.sort_unstable_by_key(|(at, ..)| *at);
+        all.into_iter().map(|(_, n, v)| (n, v)).collect()
+    }
+}
+
 /// Expand shorthand properties into longhands. `rtl`: the element's text
 /// runs right to left (for logical properties).
-fn expand(d: &Declaration, props: &mut HashMap<String, Vec<Value>>, rtl: bool) {
+fn expand(d: &Declaration, props: &mut Props, rtl: bool) {
     if let Some(names) = physical(&d.name, rtl) {
         let values: Vec<&Value> = d.values.iter().filter(|v| **v != Value::Comma).collect();
         for (i, name) in names.iter().enumerate() {
@@ -2909,6 +2943,14 @@ fn expand(d: &Declaration, props: &mut HashMap<String, Vec<Value>>, rtl: bool) {
             }
             if !family.is_empty() {
                 set("font-family".into(), family);
+            }
+        }
+        "text-decoration" => set("text-decoration-line".into(), d.values.clone()),
+        // `overflow: <x> [<y>]`.
+        "overflow" => {
+            if let Some(x) = d.values.first() {
+                set("overflow-x".into(), vec![x.clone()]);
+                set("overflow-y".into(), vec![d.values.get(1).unwrap_or(x).clone()]);
             }
         }
         "list-style" => {

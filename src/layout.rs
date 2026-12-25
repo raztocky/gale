@@ -4612,6 +4612,38 @@ mod calc_var_tests {
     }
 
     #[test]
+    fn later_settings_win_every_time() {
+        use style::GridLine::*;
+        // The order used to be random: try often enough to notice.
+        for _ in 0..50 {
+            let s = |css: &str| b_style("<b>x</b>", &format!("b {{ {css} }}"));
+            let t = s("grid-row: span 2 / span 2; grid-row-start: 1; grid-column-start: 2");
+            assert_eq!((t.grid_row, t.grid_column), ([Line(1), Span(2)], [Line(2), Auto]));
+            let t = s("grid-row-start: 1; grid-row: span 2 / span 2");
+            assert_eq!(t.grid_row, [Span(2), Span(2)]);
+            let t = s("grid-area: 1 / 2 / 3 / 4; grid-column: 5; grid-row-end: 6");
+            assert_eq!((t.grid_row, t.grid_column), ([Line(1), Line(6)], [Line(5), Auto]));
+            let t = s("grid-column: 5; grid-row-end: 6; grid-area: 1 / 2 / 3 / 4");
+            assert_eq!(
+                (t.grid_row, t.grid_column),
+                ([Line(1), Line(3)], [Line(2), Line(4)])
+            );
+            let t = s("text-decoration: line-through; text-decoration-line: underline");
+            assert_eq!((t.underline, t.strike), (true, false));
+            let t = s("text-decoration-line: underline; text-decoration: none");
+            assert_eq!((t.underline, t.strike), (false, false));
+            let t = s("clip-path: inset(1px); -webkit-clip-path: inset(2px)");
+            assert_eq!(t.clip_inset, Some([style::Len::Px(2.0); 4]));
+            assert!(s("overflow: visible; overflow-y: hidden").overflow_clip);
+            assert!(!s("overflow-y: hidden; overflow: visible").overflow_clip);
+            assert!(s("overflow: visible hidden").overflow_clip);
+            // Even when it's set before, `!important` comes last.
+            let t = s("grid-row-start: 1 !important; grid-row: 3 / 4");
+            assert_eq!(t.grid_row, [Line(1), Line(4)]);
+        }
+    }
+
+    #[test]
     fn gradients_as_tailwind_writes_them() {
         // Its variables start out as `initial`, which means not set at all.
         let css = "@layer properties { @supports (color: red) { *, :before { \
