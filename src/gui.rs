@@ -543,7 +543,7 @@ fn spawn_loader(net: Arc<Mutex<Network>>, sandboxed: bool, scale: Arc<AtomicU32>
                                     &mut n,
                                     "about:home",
                                     None,
-                                    crate::HOME,
+                                    crate::home(),
                                     sandboxed,
                                     (w, h),
                                 ),
@@ -608,6 +608,46 @@ fn spawn_loader(net: Arc<Mutex<Network>>, sandboxed: bool, scale: Arc<AtomicU32>
     (job_tx, done_rx)
 }
 
+/// The window's icon as X11 wants it: for each size its width, height and
+/// ARGB pixels. The small sizes use the simpler taskbar drawing.
+fn icon_pixels() -> Vec<u64> {
+    const SMALL: &[u8] = include_bytes!("../assets/brickle-taskbar.svg");
+    const LARGE: &[u8] = include_bytes!("../assets/brickle.svg");
+    let mut out = Vec::new();
+    for (svg, side) in [(SMALL, 16), (SMALL, 32), (SMALL, 64), (LARGE, 96), (LARGE, 192)] {
+        // Our own drawings, so they're decoded here and not in a sandbox.
+        let Ok(icon) = brickle::image::decode_at(svg, Some((side, side))) else {
+            continue;
+        };
+        out.extend([icon.bitmap.w as u64, icon.bitmap.h as u64]);
+        out.extend(
+            icon.bitmap
+                .rgba
+                .chunks(4)
+                .map(|p| u32::from_be_bytes([p[3], p[0], p[1], p[2]]) as u64),
+        );
+    }
+    out
+}
+
+/// Only on X11: Wayland takes the icon from the `.desktop` file, and minifb
+/// panics if asked to set one there.
+#[cfg(target_os = "linux")]
+fn set_window_icon(window: &mut Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let x11 = window
+        .window_handle()
+        .is_ok_and(|h| matches!(h.as_raw(), RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)));
+    if x11 {
+        if let Ok(icon) = minifb::Icon::try_from(&icon_pixels()[..]) {
+            window.set_icon(icon);
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn set_window_icon(_: &mut Window) {}
+
 pub fn run(start: &str, sandboxed: bool, net: Network, panel: bool) -> Result<(), String> {
     let (mut w, mut h) = (1100usize, 768usize);
     let mut window = Window::new(
@@ -621,6 +661,7 @@ pub fn run(start: &str, sandboxed: bool, net: Network, panel: bool) -> Result<()
     )
     .map_err(|e| e.to_string())?;
     window.set_target_fps(60);
+    set_window_icon(&mut window);
     let typed = Arc::new(Mutex::new(Vec::new()));
     window.set_input_callback(Box::new(Chars(typed.clone())));
     let mut clip = Clip(None);
@@ -4784,6 +4825,29 @@ mod clipboard_tests {
 #[cfg(test)]
 mod menu_tests {
     use super::*;
+
+    #[test]
+    fn window_icon_has_every_size() {
+        let icon = icon_pixels();
+        let (mut at, mut sizes) = (0, vec![]);
+        while at < icon.len() {
+            let (w, h) = (icon[at] as usize, icon[at + 1] as usize);
+            let pixels = &icon[at + 2..at + 2 + w * h];
+            assert_eq!(pixels[0], 0, "the corners are see-through");
+            assert!(pixels.iter().any(|p| p >> 24 == 0xff));
+            sizes.push((w, h));
+            at += 2 + w * h;
+        }
+        assert_eq!(sizes, [16, 32, 64, 96, 192].map(|n| (n, n)));
+    }
+
+    #[test]
+    fn home_page_carries_its_banner() {
+        let home = crate::home();
+        assert!(!home.contains("{{banner}}"));
+        let (_, rest) = home.split_once("src=\"").unwrap();
+        assert!(rest.starts_with("data:image/webp;base64,UklGR"));
+    }
 
     #[test]
     fn badge_counts_budget_skips_apart_from_blocks() {

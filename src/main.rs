@@ -44,7 +44,14 @@ and won't do on the network.
 ";
 
 /// The built-in start page (`about:home`).
-pub(crate) const HOME: &str = include_str!("../pages/home.html");
+/// Its banner is written into the page, so showing it asks for nothing.
+pub(crate) fn home() -> &'static str {
+    static HOME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let banner = brickle::csp::base64(include_bytes!("../assets/home-banner.webp"));
+        include_str!("../pages/home.html").replace("{{banner}}", &format!("data:image/webp;base64,{banner}"))
+    });
+    &HOME
+}
 
 /// Style, layout and paint recurse over the tree. The parser caps nesting
 /// depth, and a roomy stack gives that cap a wide safety margin.
@@ -418,7 +425,7 @@ fn cookies_cmd(args: &[String]) -> Result<(), String> {
 
 fn open_tab(net: &mut Network, input: &str, sandboxed: bool) -> Tab {
     if input == "about:home" {
-        return Tab::with_html(net, "about:home", None, HOME, sandboxed);
+        return Tab::with_html(net, "about:home", None, home(), sandboxed);
     }
     Tab::open(net, &net::normalize(input), None, sandboxed)
 }

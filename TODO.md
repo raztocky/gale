@@ -58,7 +58,7 @@ Planned work, roughly in priority order. Items marked *discuss* need a decision 
 - [x] Choose a license: GPL-3.0-or-later (`LICENSE`)
 - [x] App icon of Brickle the cat (`assets/brickle.svg`)
 - [x] `.desktop` file for the Linux menu (`assets/brickle.desktop`)
-- [ ] Home-page art
+- [x] Home-page art (`assets/home-banner.webp`), and a simpler icon at small sizes (`assets/brickle-taskbar.svg`)
 - [ ] Bump `FIREFOX_VERSION` and `FIREFOX_RELEASED` in `src/net.rs` now and then: Brickle
       assumes up to six releases have come out since (about three months), then asks to be updated
 

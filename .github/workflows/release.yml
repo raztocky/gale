@@ -72,7 +72,7 @@ jobs:
           mkdir -p "dist/$name"
           mkdir "dist/$name/licenses"
           cp target/release/brickle README.md PRIVACY.md SECURITY.md LICENSE "dist/$name/"
-          cp assets/brickle.desktop assets/brickle.svg "dist/$name/"
+          cp assets/brickle.desktop assets/brickle.svg assets/brickle-taskbar.svg "dist/$name/"
           # Licenses of the fonts, crates and Rust standard library in the binary.
           cp assets/fonts/LICENSE-*.txt "dist/$name/licenses/"
           cp assets/fonts/fallback/OFL.txt "dist/$name/licenses/LICENSE-Noto.txt"

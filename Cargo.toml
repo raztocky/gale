@@ -8,7 +8,7 @@ publish = false
 
 [features]
 default = ["gui"]
-gui = ["dep:minifb", "dep:arboard"]
+gui = ["dep:minifb", "dep:arboard", "dep:raw-window-handle"]
 
 [dependencies]
 png = "0.18"
@@ -28,6 +28,8 @@ regress = "0.12"
 # resolvers use ureq's `unversioned` API, which can change in any 3.x release.
 ureq = { version = "~3.6.0", default-features = false, features = ["rustls", "gzip", "brotli"] }
 minifb = { version = "0.29", optional = true }
+# Tells X11 from Wayland, where minifb can't set the window icon.
+raw-window-handle = { version = "0.6", optional = true }
 psl = "2.1.246"
 flate2 = "1.1.10"
 ruzstd = "0.9.1"

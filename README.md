@@ -37,10 +37,11 @@ To check first that the download was built by this repository's workflow, with t
 To put it in your app menu, from the same folder:
 
 ```sh
-mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor/scalable/apps
+mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor/{scalable,32x32}/apps
 cp brickle ~/.local/bin/
 sed "s|^Exec=brickle|Exec=$HOME/.local/bin/brickle|" brickle.desktop > ~/.local/share/applications/brickle.desktop
 cp brickle.svg ~/.local/share/icons/hicolor/scalable/apps/
+cp brickle-taskbar.svg ~/.local/share/icons/hicolor/32x32/apps/brickle.svg
 ```
 
 Brickle never updates itself or checks for updates, so look at the Releases page now and then: a
@@ -66,9 +67,10 @@ filter lists and your rules.
 binary you built:
 
 ```sh
-mkdir -p ~/.local/share/applications ~/.local/share/icons/hicolor/scalable/apps
+mkdir -p ~/.local/share/applications ~/.local/share/icons/hicolor/{scalable,32x32}/apps
 sed "s|^Exec=brickle|Exec=$PWD/target/release/brickle|" assets/brickle.desktop > ~/.local/share/applications/brickle.desktop
 cp assets/brickle.svg ~/.local/share/icons/hicolor/scalable/apps/
+cp assets/brickle-taskbar.svg ~/.local/share/icons/hicolor/32x32/apps/brickle.svg
 ```
 
 It then also shows in "Open with" for web pages and links, and can be picked as the default

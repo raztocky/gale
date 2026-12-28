@@ -5,9 +5,10 @@
 <style>
   body { font-family: sans-serif; margin: 0; background: #f6f7f9; color: #1d2330; }
   .wrap { max-width: 720px; margin: 0 auto; padding: 32px 24px; }
-  header { background: #1d4ed8; color: white; padding: 28px 24px; }
+  header { background: #02023a; color: white; padding: 0 0 16px 0; text-align: center; }
   header h1 { margin: 0; font-size: 40px; }
-  header p { margin: 6px 0 0 0; color: #c7d7ff; }
+  header img { display: block; width: 100%; max-width: 640px; height: auto; margin: 0 auto; }
+  header p { margin: 12px 24px 0 24px; color: #c7d7ff; }
   .card { background: white; border: 1px solid #dde1e7; padding: 16px 20px; margin-bottom: 16px; }
   .card h2 { margin-top: 0; font-size: 20px; }
   nav { display: flex; gap: 12px; }
@@ -19,7 +20,7 @@
 </head>
 <body>
 <header>
-  <h1>Brickle Browser</h1>
+  <h1><img src="{{banner}}" width="1254" height="706" alt="Brickle Browser"></h1>
   <p>A browser engine written from scratch in Rust. No Chromium, no WebKit, no Gecko.</p>
 </header>
 <div class="wrap">
