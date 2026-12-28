@@ -292,6 +292,7 @@ dependencies = [
  "nix",
  "png",
  "psl",
+ "raw-window-handle",
  "regress",
  "resvg",
  "rlimit",

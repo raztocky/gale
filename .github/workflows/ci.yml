@@ -92,6 +92,8 @@ jobs:
         run: mkdir -p "fuzz/corpus/$TARGET" && cp tests/data/tiny* "fuzz/corpus/$TARGET/"
       - run: cargo install cargo-fuzz --locked
       - name: Fuzz for 3 minutes
+        # Building included, this takes 6 to 12 minutes; one run hung for 56.
+        timeout-minutes: 20
         env:
           TARGET: ${{ matrix.target }}
         run: cargo fuzz run -O "$TARGET" -- -max_total_time=180 -max_len=8192 -timeout=10 -rss_limit_mb=4096
