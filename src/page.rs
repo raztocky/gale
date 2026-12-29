@@ -4181,6 +4181,33 @@ mod layer_tests {
         );
     }
 
+    /// Clipping one box used to delete empty rectangles painted before it,
+    /// leaving earlier layers pointing past the end of the list (a crash on
+    /// docs.python.org).
+    #[test]
+    fn clipping_a_box_leaves_earlier_layers_alone() {
+        let empty = "<div style='background:red;height:0'></div>".repeat(5);
+        let r = render(&format!(
+            "{empty}<div style='position:sticky;top:0;height:20px;background:#0000ff'></div>\
+             <div style='position:sticky;top:0;height:20px;overflow:hidden'>\
+             <div style='height:50px;background:#00ff00'></div></div>"
+        ));
+        let colors: Vec<Vec<Color>> = r
+            .layers
+            .iter()
+            .map(|l| {
+                r.list[l.start..l.end]
+                    .iter()
+                    .filter_map(|c| match c {
+                        DisplayCommand::Rect { color, .. } => Some(*color),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(colors, [[Color::rgb(0, 0, 255)], [Color::rgb(0, 255, 0)]]);
+    }
+
     #[test]
     fn sticky_sticks_within_its_container() {
         let r = render(

@@ -616,7 +616,8 @@ fn clip_ops(list: &mut Vec<DrawOp>, start: usize, c: Rect) {
             }
         }
     }
-    let mut i = start;
+    // Only the ops from `start` on: layers keep positions of earlier ones.
+    let mut i = 0;
     list.retain(|op| {
         i += 1;
         i <= start || !matches!(op, DrawOp::Rect { rect, .. } if rect.is_empty())
