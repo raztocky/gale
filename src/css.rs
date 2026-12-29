@@ -594,6 +594,90 @@ pub fn parse(source: &str) -> Stylesheet {
     }
 }
 
+/// A top-level rule as it was written, for scripts' `cssRules`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RawRule {
+    /// The selectors, or an at-rule's name and what follows it.
+    pub prelude: String,
+    /// What's between its braces; none for a statement like `@import`.
+    pub body: Option<String>,
+}
+
+impl RawRule {
+    pub fn text(&self) -> String {
+        match &self.body {
+            Some(b) if b.is_empty() => format!("{} {{ }}", self.prelude),
+            Some(b) => format!("{} {{ {b} }}", self.prelude),
+            None => format!("{};", self.prelude),
+        }
+    }
+
+    /// Whether rules written after this one are still read as rules (an
+    /// unclosed quote or bracket would swallow them).
+    fn contained(&self) -> bool {
+        raw_rules(&format!("{} a{{}}", self.text())).len() == 2
+    }
+}
+
+/// Split CSS into its top-level rules, as [`parse`] reads them.
+pub fn split_rules(source: &str) -> Vec<RawRule> {
+    let mut rules = raw_rules(source);
+    if rules.last().is_some_and(|r| !r.contained()) {
+        rules.pop();
+    }
+    rules
+}
+
+/// The one rule in `source`, or none if that's not what it is.
+pub fn one_rule(source: &str) -> Option<RawRule> {
+    let mut rules = raw_rules(source);
+    let r = rules.pop().filter(|r| rules.is_empty() && r.contained())?;
+    let name = r.prelude.to_ascii_lowercase();
+    let statement = ["@import", "@namespace", "@layer"]
+        .iter()
+        .any(|n| name.starts_with(n));
+    (!r.prelude.is_empty() && (r.body.is_some() || statement)).then_some(r)
+}
+
+fn raw_rules(source: &str) -> Vec<RawRule> {
+    let mut p = Parser {
+        chars: strip_comments(source).chars().collect(),
+        pos: 0,
+    };
+    let mut out = Vec::new();
+    while out.len() < MAX_RULES {
+        p.skip_ws();
+        let Some(first) = p.peek() else { break };
+        let at = first == '@';
+        let prelude = p.until(if at { &['{', ';'] } else { &['{', '}'] });
+        let prelude = prelude.trim().to_string();
+        let open = p.peek() == Some('{');
+        p.pos = (p.pos + 1).min(p.chars.len());
+        if open {
+            let start = p.pos;
+            if at {
+                p.raw_block();
+            } else {
+                while !matches!(p.peek(), None | Some('}')) {
+                    p.until(&[';', '}']);
+                    if p.peek() == Some(';') {
+                        p.pos += 1;
+                    }
+                }
+            }
+            let body: String = p.chars[start..p.pos].iter().collect();
+            p.pos = (p.pos + 1).min(p.chars.len());
+            out.push(RawRule {
+                prelude,
+                body: Some(body.trim().to_string()),
+            });
+        } else if at {
+            out.push(RawRule { prelude, body: None });
+        }
+    }
+    out
+}
+
 /// Parse the contents of a `style="..."` attribute.
 pub fn parse_inline(source: &str) -> Vec<Declaration> {
     let src = strip_comments(source);
@@ -662,6 +746,19 @@ impl Parser {
         // An escape at the very end can step past the input (found by fuzzing).
         self.pos = self.pos.min(self.chars.len());
         self.chars[start..self.pos].iter().collect()
+    }
+    /// Read to the `}` ending the block we're in, past nested blocks.
+    fn raw_block(&mut self) {
+        let mut depth = 0;
+        loop {
+            self.until(&['{', '}']);
+            match self.peek() {
+                Some('{') => depth += 1,
+                Some(_) if depth > 0 => depth -= 1,
+                _ => return,
+            }
+            self.pos += 1;
+        }
     }
     /// Skip a `{ ... }` block including nested blocks.
     fn skip_block(&mut self) {
@@ -1713,6 +1810,28 @@ mod tests {
     }
 
     /// Big Tailwind sheets (yahoo.com's has about 6,000 rules) are read whole.
+    #[test]
+    fn rules_split_as_written() {
+        let texts = |s: &str| split_rules(s).iter().map(RawRule::text).collect::<Vec<_>>();
+        assert_eq!(
+            texts(
+                "@import 'x;y'; a , b{color:red;content:'}'} /* c{} */ } \
+                 @media (min-width:1px){ i{content:\"}\"} u{} } e{} z{color:blue"
+            ),
+            [
+                "@import 'x;y';",
+                "a , b { color:red;content:'}' }",
+                "@media (min-width:1px) { i{content:\"}\"} u{} }",
+                "e { }",
+                "z { color:blue }",
+            ]
+        );
+        assert!(one_rule("a{color:red").is_some() && one_rule("@import 'x'").is_some());
+        for bad in ["", "a", "{}", "a{} b{}", "a{content:'x", "a{b:url(x}", "@media x"] {
+            assert_eq!(one_rule(bad), None, "{bad}");
+        }
+    }
+
     #[test]
     fn big_sheets_are_read_whole() {
         let css: String = (0..8000).map(|i| format!(".c{i}{{color:red}}")).collect();

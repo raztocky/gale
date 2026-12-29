@@ -117,6 +117,34 @@ pub struct Dom {
     /// while a script observes something, and only for scripts' changes).
     recording: bool,
     mutations: Vec<Mutation>,
+    /// `<style>` elements' rules, once a script has looked at them.
+    sheets: std::collections::HashMap<u32, ScriptSheet>,
+    /// Bumped whenever one of `sheets` is read anew or changed.
+    sheets_rev: u64,
+}
+
+/// A `<style>` element's rules as scripts see and change them. They belong
+/// to the text they were read from: once the element's text is another,
+/// they're read again.
+#[derive(Debug)]
+struct ScriptSheet {
+    source: String,
+    /// The DOM version `source` was last compared in.
+    checked: u64,
+    rev: u64,
+    rules: Vec<css::RawRule>,
+    /// The rules' text altogether, held to [`MAX_STRING`].
+    size: usize,
+    changed: bool,
+    disabled: bool,
+}
+
+/// The CSS of `<style>` elements whose rules scripts changed, by element,
+/// to be used in place of the text inside them.
+#[derive(Debug, Clone, Default)]
+pub struct ScriptCss {
+    pub rev: u64,
+    pub text: std::collections::HashMap<u32, String>,
 }
 
 /// One change, as a `MutationRecord` describes it.
@@ -567,6 +595,33 @@ impl Dom {
         }
     }
 
+    fn sheet_source(&self, id: u32) -> String {
+        let mut text = String::new();
+        self.text_content(id, &mut text);
+        text
+    }
+
+    /// The CSS scripts changed without changing the elements' text.
+    fn script_css(&self) -> ScriptCss {
+        let text = self
+            .sheets
+            .iter()
+            .filter(|(_, s)| s.changed || s.disabled)
+            .filter(|(id, s)| s.checked == self.version || self.sheet_source(**id) == s.source)
+            .map(|(id, s)| {
+                let rules: Vec<String> = match s.disabled {
+                    true => vec![],
+                    false => s.rules.iter().map(css::RawRule::text).collect(),
+                };
+                (*id, rules.join("\n"))
+            })
+            .collect();
+        ScriptCss {
+            rev: self.sheets_rev,
+            text,
+        }
+    }
+
     /// The nearest element at or above `id`.
     pub fn element_at_or_above(&self, mut id: u32) -> Option<u32> {
         loop {
@@ -663,7 +718,7 @@ struct State {
 /// `Page::scroll_info` gives them).
 pub type Measured = (Vec<(u32, Rect)>, Vec<(u32, [f32; 6])>);
 /// Lays out a document.
-pub type Measure = Box<dyn FnMut(&Node) -> Measured>;
+pub type Measure = Box<dyn FnMut(&Node, ScriptCss) -> Measured>;
 
 /// Layouts scripts can cause before the page is first shown (each is a
 /// whole layout, so a script measuring in a loop can't take forever).
@@ -682,10 +737,10 @@ fn fresh_boxes() {
         let m = s.measure.take()?;
         s.early_layouts += 1;
         s.measured = Some(s.dom.version);
-        Some((m, s.dom.to_tree()))
+        Some((m, s.dom.to_tree(), s.dom.script_css()))
     });
-    let Some((mut m, tree)) = job else { return };
-    let (boxes, scrollers) = m(&tree);
+    let Some((mut m, tree, css)) = job else { return };
+    let (boxes, scrollers) = m(&tree, css);
     with(|s| {
         s.measure = Some(m);
         s.boxes = boxes;
@@ -1211,6 +1266,174 @@ fn n_computed(_: &JsValue, a: &[JsValue], c: &mut Context) -> JsResult<JsValue> 
     })))
 }
 
+/// A `<style>` element's rules, if it has a sheet: it's in the document
+/// and the page's policy allows it.
+fn script_sheet(s: &mut State, id: u32) -> Option<&mut ScriptSheet> {
+    let version = s.dom.version;
+    if s.dom.sheets.get(&id).is_none_or(|x| x.checked != version) {
+        let e = s.dom.element(id).filter(|e| e.tag == "style")?;
+        let source = s.dom.sheet_source(id);
+        let nonce = e.attrs.get("nonce").map(String::as_str);
+        if !s.dom.connected(id) || !s.csp.style_inline(nonce, &source, false) {
+            return None;
+        }
+        match s.dom.sheets.get_mut(&id) {
+            Some(x) if x.source == source => x.checked = version,
+            _ => {
+                s.dom.sheets_rev += 1;
+                let sheet = ScriptSheet {
+                    checked: version,
+                    rev: s.dom.sheets_rev,
+                    rules: css::split_rules(&source),
+                    size: source.len(),
+                    changed: false,
+                    disabled: false,
+                    source,
+                };
+                s.dom.sheets.insert(id, sheet);
+            }
+        }
+    }
+    s.dom.sheets.get_mut(&id)
+}
+
+/// Note that a sheet changed; the page is laid out again.
+fn sheet_changed(s: &mut State, id: u32) -> u64 {
+    s.dom.version += 1;
+    s.dom.sheets_rev += 1;
+    let (version, rev) = (s.dom.version, s.dom.sheets_rev);
+    if let Some(sheet) = s.dom.sheets.get_mut(&id) {
+        sheet.checked = version;
+        sheet.rev = rev;
+    }
+    rev
+}
+
+/// `[prelude, body]`, the body null for a statement.
+fn raw_rule(r: css::RawRule, c: &mut Context) -> JsValue {
+    JsArray::from_iter([js_string!(r.prelude).into(), opt_str(r.body)], c).into()
+}
+
+fn n_version(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    Ok(JsValue::from(with(|s| s.dom.version) as f64))
+}
+
+/// The elements in the document with a stylesheet, in order.
+fn n_sheet_owners(_: &JsValue, _: &[JsValue], c: &mut Context) -> JsResult<JsValue> {
+    let list = with(|s| {
+        let (mut found, mut stack) = (vec![], vec![DOCUMENT]);
+        while let Some(id) = stack.pop() {
+            if s.dom
+                .element(id)
+                .is_some_and(|e| e.tag == "style" || is_sheet_link(e))
+            {
+                found.push(id);
+            }
+            stack.extend(s.dom.nodes[id as usize].children.iter().rev());
+        }
+        found.retain(|&id| {
+            s.dom.element(id).is_some_and(|e| e.tag == "link") || script_sheet(s, id).is_some()
+        });
+        found
+    });
+    Ok(ids(list, c))
+}
+
+fn is_sheet_link(e: &ElementData) -> bool {
+    e.tag == "link"
+        && e.attrs.contains_key("href")
+        && e.attrs
+            .get("rel")
+            .is_some_and(|r| r.to_ascii_lowercase().contains("stylesheet"))
+}
+
+/// A number that changes whenever the element's sheet does; -1 if it has
+/// none (0 for a linked sheet, whose rules scripts can't see).
+fn n_sheet_rev(_: &JsValue, a: &[JsValue], c: &mut Context) -> JsResult<JsValue> {
+    let id = arg_id(a, 0, c)?;
+    let rev = with(|s| {
+        if s.dom.element(id).is_some_and(is_sheet_link) {
+            return if s.dom.connected(id) { 0.0 } else { -1.0 };
+        }
+        script_sheet(s, id).map_or(-1.0, |x| x.rev as f64)
+    });
+    Ok(JsValue::from(rev))
+}
+
+fn n_sheet_rules(_: &JsValue, a: &[JsValue], c: &mut Context) -> JsResult<JsValue> {
+    let id = arg_id(a, 0, c)?;
+    let rules = with(|s| script_sheet(s, id).map(|x| x.rules.clone())).unwrap_or_default();
+    let rules: Vec<JsValue> = rules.into_iter().map(|r| raw_rule(r, c)).collect();
+    Ok(JsArray::from_iter(rules, c).into())
+}
+
+/// The rules in a piece of CSS.
+fn n_split_rules(_: &JsValue, a: &[JsValue], c: &mut Context) -> JsResult<JsValue> {
+    let text = arg_str(a, 0, c)?;
+    let rules: Vec<JsValue> = css::split_rules(&text)
+        .into_iter()
+        .map(|r| raw_rule(r, c))
+        .collect();
+    Ok(JsArray::from_iter(rules, c).into())
+}
+
+/// The single rule in a piece of CSS, or null.
+fn n_one_rule(_: &JsValue, a: &[JsValue], c: &mut Context) -> JsResult<JsValue> {
+    let text = arg_str(a, 0, c)?;
+    Ok(css::one_rule(&text).map_or(JsValue::null(), |r| raw_rule(r, c)))
+}
+
+/// Replace `remove` rules at an index with the one given (or none).
+/// Returns the sheet's new number.
+fn n_edit_sheet(_: &JsValue, a: &[JsValue], c: &mut Context) -> JsResult<JsValue> {
+    let id = arg_id(a, 0, c)?;
+    let at = a.get_or_undefined(1).to_length(c)? as usize;
+    let remove = a.get_or_undefined(2).to_length(c)? as usize;
+    let new = match a.get_or_undefined(3).is_null_or_undefined() {
+        true => None,
+        false => Some(css::one_rule(&arg_str(a, 3, c)?).ok_or_else(|| dom_error("not a CSS rule"))?),
+    };
+    with(|s| {
+        let sheet = script_sheet(s, id).ok_or("no stylesheet")?;
+        let end = at.checked_add(remove).filter(|&e| e <= sheet.rules.len());
+        let end = end.ok_or("no such rule")?;
+        let len = |r: &css::RawRule| r.prelude.len() + r.body.as_ref().map_or(0, String::len);
+        let size = sheet.size + new.as_ref().map_or(0, len);
+        if new.is_some() && (size > MAX_STRING || sheet.rules.len() - remove >= css::MAX_RULES) {
+            return Err("too many CSS rules");
+        }
+        let gone: usize = sheet.rules.splice(at..end, new).map(|r| len(&r)).sum();
+        sheet.size = size.saturating_sub(gone);
+        sheet.changed = true;
+        Ok(JsValue::from(sheet_changed(s, id) as f64))
+    })
+    .map_err(dom_error)
+}
+
+/// Whether a sheet is turned off, after turning it off or on if asked.
+fn n_sheet_disabled(_: &JsValue, a: &[JsValue], c: &mut Context) -> JsResult<JsValue> {
+    let id = arg_id(a, 0, c)?;
+    let set = a.get(1).map(JsValue::to_boolean);
+    Ok(with(|s| {
+        let Some(sheet) = script_sheet(s, id) else {
+            return false;
+        };
+        let was = sheet.disabled;
+        let now = set.unwrap_or(was);
+        sheet.disabled = now;
+        if now != was {
+            let rev = sheet.rev;
+            sheet_changed(s, id);
+            // The rules are the same ones.
+            if let Some(sheet) = s.dom.sheets.get_mut(&id) {
+                sheet.rev = rev;
+            }
+        }
+        now
+    })
+    .into())
+}
+
 /// Longest `setCustomValidity()` message kept.
 const MAX_VALIDITY_MESSAGE: usize = 1024;
 
@@ -1607,6 +1830,14 @@ const NATIVES: &[(&str, Native, usize)] = &[
     ("rect", n_rect, 1),
     ("recordMutations", n_record_mutations, 1),
     ("takeMutations", n_take_mutations, 0),
+    ("version", n_version, 0),
+    ("sheetOwners", n_sheet_owners, 0),
+    ("sheetRev", n_sheet_rev, 1),
+    ("sheetRules", n_sheet_rules, 1),
+    ("splitRules", n_split_rules, 1),
+    ("oneRule", n_one_rule, 1),
+    ("editSheet", n_edit_sheet, 4),
+    ("sheetDisabled", n_sheet_disabled, 2),
     ("computed", n_computed, 2),
     ("computedNames", n_computed_names, 0),
     ("setCustomValidity", n_set_custom_validity, 2),
@@ -2095,6 +2326,11 @@ impl Runtime {
 
     pub fn tree(&self) -> Node {
         with(|s| s.dom.to_tree())
+    }
+
+    /// The CSS scripts changed through `insertRule()` and the like.
+    pub fn script_css(&self) -> ScriptCss {
+        with(|s| s.dom.script_css())
     }
 
     pub fn url(&self) -> String {
