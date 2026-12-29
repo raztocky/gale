@@ -769,7 +769,7 @@ fn javascript_is_off_by_default_and_its_requests_follow_the_rules() {
     }
     let got = paths(&seen);
     for p in ["/", "/app.js", "/api", "/own.png", "/own.js", "/listed.png"] {
-        assert!(got.contains(&p.to_string()), "{p} not requested: {got:?}");
+        assert!(got.iter().any(|i| i == p), "{p} not requested: {got:?}");
     }
     for p in [
         "/open",
@@ -780,7 +780,7 @@ fn javascript_is_off_by_default_and_its_requests_follow_the_rules() {
         "/added.js",
         "/added.css",
     ] {
-        assert!(!got.contains(&p.to_string()), "{p} must not be sent: {got:?}");
+        assert!(!got.iter().any(|i| i == p), "{p} must not be sent: {got:?}");
     }
     seen.lock().unwrap().clear();
 
@@ -811,7 +811,7 @@ fn javascript_is_off_by_default_and_its_requests_follow_the_rules() {
     assert!(!stdout.contains("LEAK"), "{stdout}");
     let got = paths(&seen);
     for p in ["/", "/app.js", "/api", "/open", "/closed"] {
-        assert!(got.contains(&p.to_string()), "{p} not requested: {got:?}");
+        assert!(got.iter().any(|i| i == p), "{p} not requested: {got:?}");
     }
     // A preflight (no cookies) for each non-simple request; only the one the
     // server agreed to was sent.
@@ -843,7 +843,7 @@ fn javascript_is_off_by_default_and_its_requests_follow_the_rules() {
         "/added.js",
         "/added.css",
     ] {
-        assert!(!got.contains(&p.to_string()), "{p} must not be sent: {got:?}");
+        assert!(!got.iter().any(|i| i == p), "{p} must not be sent: {got:?}");
     }
     let seen = seen.lock().unwrap();
     let req = |path: &str| {

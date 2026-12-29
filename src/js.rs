@@ -3284,7 +3284,7 @@ mod tests {
             "[log] xhr 200 application/json 42",
             "[log] aborted",
         ] {
-            assert!(c.contains(&want.to_string()), "{want}: {c:?}");
+            assert!(c.iter().any(|i| i == want), "{want}: {c:?}");
         }
         assert_eq!(c.last().unwrap(), "[log] theme=dark; lang=en", "{c:?}");
         let (url, req) = &host.seen[0];
@@ -3344,8 +3344,8 @@ mod tests {
             "#,
         );
         let c = rt.take_console();
-        assert!(c.contains(&"[log] 1".to_string()), "{c:?}");
-        assert!(c.contains(&"[log] 0 1000 700 1920".to_string()), "{c:?}");
+        assert!(c.iter().any(|i| i == "[log] 1"), "{c:?}");
+        assert!(c.iter().any(|i| i == "[log] 0 1000 700 1920"), "{c:?}");
         assert!(rt.take_requests().is_empty(), "sendBeacon sends nothing");
     }
 
@@ -3359,7 +3359,7 @@ mod tests {
             console.log(navigator.cookieEnabled, typeof navigator.sendBeacon, fp.length);
             "#,
         );
-        assert!(rt.take_console().contains(&"[log] true function 7".to_string()));
+        assert!(rt.take_console().iter().any(|i| i == "[log] true function 7"));
         let read = rt.take_read();
         for name in [
             "navigator.platform",
@@ -3380,7 +3380,7 @@ mod tests {
             "",
             "try { navigator.platform = 'x'; } catch (e) {} console.log(navigator.platform);",
         );
-        assert!(rt.take_console().contains(&"[log] Linux x86_64".to_string()));
+        assert!(rt.take_console().iter().any(|i| i == "[log] Linux x86_64"));
     }
 
     #[test]
