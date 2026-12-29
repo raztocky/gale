@@ -1678,8 +1678,46 @@ struct Internals {
     dispatch: JsObject,
     fire_load: JsObject,
     fire_event: JsObject,
+    fire_key: JsObject,
     set_viewport: JsObject,
     deliver: JsObject,
+}
+
+/// A key as scripts see it. `code` is where the key is on a US keyboard, so
+/// a page doesn't learn which layout you use.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct KeyPress {
+    pub key: String,
+    pub code: String,
+    pub key_code: u32,
+    /// What it types (0: nothing).
+    pub char_code: u32,
+    pub ctrl: bool,
+    pub shift: bool,
+}
+
+impl KeyPress {
+    /// The key that types `c`, or None for control characters.
+    pub fn typing(c: char) -> Option<KeyPress> {
+        if c.is_control() {
+            return None;
+        }
+        let upper = c.to_ascii_uppercase();
+        let (code, key_code) = match c {
+            'a'..='z' | 'A'..='Z' => (format!("Key{upper}"), upper as u32),
+            '0'..='9' => (format!("Digit{c}"), c as u32),
+            ' ' => ("Space".into(), 32),
+            _ => (String::new(), 0),
+        };
+        Some(KeyPress {
+            key: c.to_string(),
+            code,
+            key_code,
+            char_code: c as u32,
+            ctrl: false,
+            shift: c.is_uppercase(),
+        })
+    }
 }
 
 /// What a click did.
@@ -1803,6 +1841,7 @@ fn install(setup: &JsObject, ctx: &mut Context) -> Result<Internals, String> {
         dispatch: get("dispatch", ctx)?,
         fire_load: get("fireLoad", ctx)?,
         fire_event: get("fireEvent", ctx)?,
+        fire_key: get("fireKey", ctx)?,
         set_viewport: get("setViewport", ctx)?,
         deliver: get("deliver", ctx)?,
     })
@@ -2017,6 +2056,29 @@ impl Runtime {
                 js_string!(event).into(),
                 bubbles.into(),
                 cancelable.into(),
+            ],
+        )
+        .is_some_and(|v| v.to_boolean())
+    }
+
+    /// Dispatch a key event (`keydown`, `keypress` or `keyup`) on a node.
+    /// Returns whether a handler called `preventDefault()`.
+    pub fn fire_key(&mut self, uid: u32, event: &str, k: &KeyPress) -> bool {
+        // `keypress` reports the character, the others the key.
+        let character = if event == "keypress" { k.char_code } else { 0 };
+        let code = if character != 0 { character } else { k.key_code };
+        let f = self.internals.fire_key.clone();
+        self.call(
+            &f,
+            &[
+                uid.into(),
+                js_string!(event).into(),
+                js_string!(k.key.as_str()).into(),
+                js_string!(k.code.as_str()).into(),
+                code.into(),
+                character.into(),
+                k.ctrl.into(),
+                k.shift.into(),
             ],
         )
         .is_some_and(|v| v.to_boolean())
@@ -2612,6 +2674,44 @@ mod tests {
         let mut out = String::new();
         rt.tree().dump(0, &mut out);
         (rt, out)
+    }
+
+    #[test]
+    fn css_escape_and_supports() {
+        let (_rt, out) = run(
+            "<p id=p></p>",
+            "document.getElementById('p').textContent = [CSS.escape('a:b.c'), CSS.escape('1x'), CSS.escape('-'),\
+               CSS.escape('-2'), CSS.supports('display', 'grid'), CSS.supports('(position: sticky)'),\
+               CSS.supports('--a', '0'), CSS.supports('transform', 'none')].join('|');",
+        );
+        let want = r"a\:b\.c|\31 x|\-|-\32 |true|true|true|false";
+        assert!(
+            out.contains(want) || out.contains(&want.replace('\\', r"\\")),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn structured_clone_copies_data() {
+        let (_rt, out) = run(
+            "<p id=p></p>",
+            "const a = { n: 1, d: new Date(5), m: new Map([['k', { x: [1, , 3] }]]), s: new Set([2]),\
+               b: new Uint8Array([7, 8]), r: /x/gi, u: undefined };\
+             a.self = a;\
+             const c = structuredClone(a);\
+             const threw = [() => 1, { f() {} }, document.body, Symbol('s')].map((v) => {\
+               try { structuredClone(v); return 'no'; } catch (e) { return e.name; } });\
+             document.getElementById('p').textContent = [c !== a, c.self === c, c.n, c.d.getTime(),\
+               c.m.get('k').x.length, c.m.get('k') !== a.m.get('k'), c.s.has(2), c.b[1], c.b.buffer !== a.b.buffer,\
+               String(c.r), 'u' in c, structuredClone('t'), ...threw].join('|');",
+        );
+        assert!(
+            out.contains(
+                "true|true|1|5|3|true|true|8|true|/x/gi|true|t|\
+                 DataCloneError|DataCloneError|DataCloneError|DataCloneError"
+            ),
+            "{out}"
+        );
     }
 
     /// The fuzzer's reset gives the next page what a new runtime would:

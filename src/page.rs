@@ -146,6 +146,50 @@ pub enum Key {
     Cut,
 }
 
+impl Key {
+    /// The key as scripts see it.
+    fn press(self) -> js::KeyPress {
+        let (name, key_code, ctrl, shift) = match self {
+            Key::Backspace { word } => ("Backspace", 8, word, false),
+            Key::Delete { word } => ("Delete", 46, word, false),
+            Key::Enter => ("Enter", 13, false, false),
+            Key::Tab => ("Tab", 9, false, false),
+            Key::Escape => ("Escape", 27, false, false),
+            Key::Left { select, word } => ("ArrowLeft", 37, word, select),
+            Key::Right { select, word } => ("ArrowRight", 39, word, select),
+            Key::Home { select } => ("Home", 36, false, select),
+            Key::End { select } => ("End", 35, false, select),
+            Key::Up { select } => ("ArrowUp", 38, false, select),
+            Key::Down { select } => ("ArrowDown", 40, false, select),
+            Key::SelectAll => ("a", 65, true, false),
+            Key::Copy => ("c", 67, true, false),
+            Key::Cut => ("x", 88, true, false),
+        };
+        js::KeyPress {
+            key: name.into(),
+            code: if name.len() == 1 {
+                format!("Key{}", name.to_uppercase())
+            } else {
+                name.into()
+            },
+            key_code,
+            char_code: if self == Key::Enter { 13 } else { 0 },
+            ctrl,
+            shift,
+        }
+    }
+
+    /// Whether a page's script may stop the key from working. Leaving a
+    /// field and copying from it always work.
+    fn cancelable(self) -> bool {
+        !matches!(self, Key::Escape | Key::SelectAll | Key::Copy | Key::Cut)
+    }
+}
+
+/// More characters than this arriving at once were pasted, not typed: they
+/// go in as one piece, without key events.
+const MAX_TYPED: usize = 8;
+
 /// What scripts left behind while a page loaded.
 #[derive(Debug, Default)]
 pub struct ScriptOutput {
@@ -1341,17 +1385,47 @@ impl Page {
         let mut out = Interaction::default();
         let Some(f) = self.focus else { return out };
         let before = self.dom_version(rt.as_deref_mut());
-        let mut caret = self.caret;
-        let typed = self.with_dom(rt.as_deref_mut(), |d| forms::insert(d, f, &mut caret, text)) == Some(true);
-        self.caret = caret;
-        if typed {
-            self.edited.insert(f);
-            if let Some(rt) = rt.as_deref_mut() {
-                rt.fire(f, "input", true, false);
+        // Scripts see each key you type; pasted text comes in one piece.
+        let by_key = rt.is_some() && text.chars().count() <= MAX_TYPED;
+        let pieces: Vec<&str> = if by_key {
+            text.split_inclusive(|_: char| true).collect()
+        } else {
+            vec![text]
+        };
+        for piece in pieces {
+            let press = piece
+                .chars()
+                .next()
+                .filter(|_| by_key)
+                .and_then(js::KeyPress::typing);
+            let stopped = self.press(rt.as_deref_mut(), f, press.as_ref());
+            if !stopped {
+                let mut caret = self.caret;
+                let typed = self.with_dom(rt.as_deref_mut(), |d| forms::insert(d, f, &mut caret, piece))
+                    == Some(true);
+                self.caret = caret;
+                if typed {
+                    self.edited.insert(f);
+                    if let Some(rt) = rt.as_deref_mut() {
+                        rt.fire(f, "input", true, false);
+                    }
+                }
+            }
+            if let (Some(rt), Some(p)) = (rt.as_deref_mut(), &press) {
+                rt.fire_key(f, "keyup", p);
             }
         }
         self.finish(rt, before, Some(f), &mut out);
         out
+    }
+
+    /// Tell scripts a key went down in field `f`. Returns whether they
+    /// stopped it from doing anything.
+    fn press(&mut self, rt: Option<&mut Runtime>, f: u32, press: Option<&js::KeyPress>) -> bool {
+        let (Some(rt), Some(p)) = (rt, press) else {
+            return false;
+        };
+        rt.fire_key(f, "keydown", p) || (p.char_code != 0 && rt.fire_key(f, "keypress", p))
     }
 
     /// You pressed a key with a form control focused.
@@ -1360,6 +1434,16 @@ impl Page {
         let mut out = Interaction::default();
         let before = self.dom_version(rt.as_deref_mut());
         let (was, was_open, mut caret) = (self.focus, self.open_select, self.caret);
+        let press = key.press();
+        if let Some(f) = was {
+            if self.press(rt.as_deref_mut(), f, Some(&press)) && key.cancelable() {
+                if let Some(rt) = rt.as_deref_mut() {
+                    rt.fire_key(f, "keyup", &press);
+                }
+                self.finish(rt, before, was, &mut out);
+                return out;
+            }
+        }
         let is = |p: &mut Page, rt: Option<&mut Runtime>, f: u32, tag: &str| {
             p.with_dom(rt, |d| d.element(f).is_some_and(|e| e.tag == tag))
                 .unwrap_or(false)
@@ -1499,6 +1583,10 @@ impl Page {
             if change {
                 rt.fire(f, "change", true, false);
             }
+        }
+        // (Tab lets go of its key in the next field.)
+        if let (Some(f), Some(rt)) = (self.focus.or(was), rt.as_deref_mut()) {
+            rt.fire_key(f, "keyup", &press);
         }
         let moved = caret != self.caret || self.open_select != was_open;
         self.caret = caret;
@@ -3028,6 +3116,63 @@ mod form_script_tests {
         let r = page.key(Some(&mut rt), Key::Enter);
         assert_eq!(r.submit, None, "the script cancelled it");
         assert!(page.dom.text_content().contains("typed hi blocked"));
+    }
+
+    /// Google's search box: Enter in a text area, handled by a script.
+    #[test]
+    fn scripts_see_keys_and_can_act_on_them() {
+        let (mut page, mut rt) = load(
+            "<form id=f action=/s><textarea name=q id=q></textarea></form><p id=log></p>\
+             <script>const f = document.querySelector('form'), log = document.getElementById('log');\
+             f.addEventListener('keydown', (e) => { if (e.key !== 'Enter' || e.shiftKey || e.isComposing\
+               || e.keyCode === 229) return; e.preventDefault(); f.submit(); });\
+             for (const t of ['keydown', 'keypress', 'keyup', 'input'])\
+               f.addEventListener(t, (e) => log.textContent += [t, e.key, e.code, e.keyCode, e.isTrusted] + ';');\
+             </script>",
+        );
+        page.key(Some(&mut rt), Key::Tab);
+        page.type_text(Some(&mut rt), "h");
+        let text = page.dom.text_content();
+        assert!(
+            text.contains(
+                "keydown,h,KeyH,72,true;keypress,h,KeyH,104,true;input,,,,true;keyup,h,KeyH,72,true;"
+            ),
+            "{text}"
+        );
+        page.type_text(Some(&mut rt), "i");
+        let r = page.key(Some(&mut rt), Key::Enter);
+        // No line break: the script stopped that.
+        assert_eq!(
+            r.submit.map(|s| s.url).as_deref(),
+            Some("https://example.com/s?q=hi")
+        );
+    }
+
+    #[test]
+    fn scripts_can_stop_typing_but_not_escape_or_copy() {
+        let (mut page, mut rt) = load(
+            "<input id=q><p id=log></p><script>const q = document.getElementById('q');\
+             q.onkeydown = (e) => { if (e.key !== '1') e.preventDefault(); };\
+             q.oninput = () => document.getElementById('log').textContent = 'now ' + q.value;</script>",
+        );
+        page.key(Some(&mut rt), Key::Tab);
+        page.type_text(Some(&mut rt), "a1b1");
+        assert!(page.dom.text_content().contains("now 11"));
+        page.key(Some(&mut rt), Key::Backspace { word: false });
+        page.key(Some(&mut rt), Key::SelectAll);
+        let r = page.key(Some(&mut rt), Key::Copy);
+        assert_eq!(r.copied.as_deref(), Some("11"));
+        // Pasted text isn't keys.
+        page.key(
+            Some(&mut rt),
+            Key::Right {
+                select: false,
+                word: false,
+            },
+        );
+        page.type_text(Some(&mut rt), "pasted text");
+        assert!(page.dom.text_content().contains("pasted text"));
+        assert!(!page.key(Some(&mut rt), Key::Escape).focus);
     }
 
     #[test]

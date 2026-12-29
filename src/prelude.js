@@ -80,7 +80,18 @@
       for (const k of ['ctrlKey', 'shiftKey', 'altKey', 'metaKey']) this[k] = !!init[k];
     }
   }
-  class KeyboardEvent extends UIEvent {}
+  class KeyboardEvent extends UIEvent {
+    constructor(type, init = {}) {
+      super(type, init);
+      this.key = str(init.key === undefined ? '' : init.key);
+      this.code = str(init.code === undefined ? '' : init.code);
+      for (const k of ['keyCode', 'charCode', 'which', 'location']) this[k] = init[k] || 0;
+      for (const k of ['ctrlKey', 'shiftKey', 'altKey', 'metaKey', 'repeat', 'isComposing']) this[k] = !!init[k];
+    }
+    getModifierState(k) {
+      return { Control: this.ctrlKey, Shift: this.shiftKey, Alt: this.altKey, Meta: this.metaKey }[k] || false;
+    }
+  }
   class FocusEvent extends UIEvent {}
 
   const eventTargetMethods = {
@@ -1449,6 +1460,86 @@
     return out;
   }
 
+  // Deep copies of plain data; functions, symbols and page objects can't be
+  // copied, and throw like in other browsers.
+  function structuredClone(value) {
+    const seen = new Map();
+    const refuse = (what) => {
+      const e = new Error(what + ' could not be cloned.');
+      e.name = 'DataCloneError';
+      e.code = 25;
+      throw e;
+    };
+    const copy = (v) => {
+      if (typeof v === 'function' || typeof v === 'symbol') refuse(String(v));
+      if (typeof v !== 'object' || v === null) return v;
+      if (seen.has(v)) return seen.get(v);
+      const keep = (c) => { seen.set(v, c); return c; };
+      if (Array.isArray(v)) {
+        const out = keep(new Array(v.length));
+        for (const k of Object.keys(v)) out[k] = copy(v[k]);
+        return out;
+      }
+      if (v instanceof Date) return keep(new Date(v.getTime()));
+      if (v instanceof RegExp) return keep(new RegExp(v.source, v.flags));
+      if (v instanceof Boolean || v instanceof Number || v instanceof String) return keep(Object(v.valueOf()));
+      if (v instanceof ArrayBuffer) return keep(v.slice(0));
+      if (v instanceof DataView) return keep(new DataView(copy(v.buffer), v.byteOffset, v.byteLength));
+      if (ArrayBuffer.isView(v)) return keep(new v.constructor(copy(v.buffer), v.byteOffset, v.length));
+      if (v instanceof Map) {
+        const out = keep(new Map());
+        for (const [k, x] of Array.from(v)) out.set(copy(k), copy(x));
+        return out;
+      }
+      if (v instanceof Set) {
+        const out = keep(new Set());
+        for (const x of Array.from(v)) out.add(copy(x));
+        return out;
+      }
+      if (v instanceof Error) {
+        const kinds = { EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
+        const out = keep(new (kinds[v.name] || Error)(v.message));
+        if ('cause' in v) out.cause = copy(v.cause);
+        return out;
+      }
+      if (v === G || v instanceof EventTarget || v instanceof Event || v instanceof Promise
+        || v instanceof WeakMap || v instanceof WeakSet) refuse('This object');
+      const out = keep({});
+      for (const k of Object.keys(v)) {
+        Object.defineProperty(out, k, { value: copy(v[k]), writable: true, enumerable: true, configurable: true });
+      }
+      return out;
+    };
+    return copy(value);
+  }
+
+  // `CSS.supports` says yes only to features sites commonly ask about that
+  // Brickle has; on a no, they use something simpler.
+  const CSS_KNOWN = [/^--/, /^display:(none|block|inline|inline-block|flex|inline-flex|grid|inline-grid)$/,
+    /^position:(static|relative|absolute|fixed|sticky)$/, /^(color|background-color):(?!.*\bfrom\b)/];
+  const CSS = {
+    supports(prop, value) {
+      let q = value === undefined ? str(prop).trim().replace(/^\((.*)\)$/, '$1') : str(prop) + ':' + str(value);
+      q = q.trim().replace(/\s*:\s*/, ':').toLowerCase();
+      return /^[-\w]+:[^:;{}]+$/.test(q) && CSS_KNOWN.some((r) => r.test(q));
+    },
+    // https://drafts.csswg.org/cssom/#serialize-an-identifier
+    escape(value) {
+      const s = str(value);
+      let out = '';
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        const digit = c >= 48 && c <= 57;
+        if (c === 0) out += '\uFFFD';
+        else if (c < 32 || c === 127 || (digit && (i === 0 || (i === 1 && s[0] === '-'))))
+          out += '\\' + c.toString(16) + ' ';
+        else if (c >= 128 || digit || (c === 45 && s.length > 1) || /[A-Za-z_]/.test(s[i])) out += s[i];
+        else out += '\\' + s[i];
+      }
+      return out;
+    },
+  };
+
   // ------------------------------------------------------------ the globals
   const defs = {
     window: G, self: G, top: G, parent: G, frames: G, globalThis: G,
@@ -1468,7 +1559,7 @@
     cancelIdleCallback: (id) => { timers.delete(id); },
     queueMicrotask: (fn) => { nativeThen.call(nativeResolved, () => fn()); },
     fetch, Headers, Request, Response, AbortController, AbortSignal, FormData, File, TextEncoder, TextDecoder,
-    btoa, atob,
+    btoa, atob, structuredClone, CSS,
     // Plain elements: setting src requests nothing until the image is put
     // on the page (a hidden `new Image()` is the usual tracking pixel).
     Image: function Image(w, h) {
@@ -1533,6 +1624,15 @@
     },
     fireEvent(id, type, bubbles, cancelable) {
       const ev = new Event(type, { bubbles, cancelable });
+      ev.isTrusted = true;
+      dispatchOn(wrap(id), ev);
+      return ev.defaultPrevented;
+    },
+    // A key you pressed in a field. Returns whether a handler cancelled it.
+    fireKey(id, type, key, code, keyCode, charCode, ctrlKey, shiftKey) {
+      const ev = new KeyboardEvent(type, {
+        bubbles: true, cancelable: true, key, code, keyCode, charCode, which: keyCode, ctrlKey, shiftKey,
+      });
       ev.isTrusted = true;
       dispatchOn(wrap(id), ev);
       return ev.defaultPrevented;
