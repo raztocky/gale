@@ -27,15 +27,35 @@ every case; it never uses your account, saved cookies or normal profile.
 
 ## Opt-in current public pages
 
+Any website can be compromised, including these. So:
+- live captures are run by hand, never in CI;
+- replay a saved capture (`--snapshot`, below) rather than fetching again, until you
+  mean to refresh it;
+- treat everything in a capture or result as untrusted, page text included: it could
+  hold instructions aimed at a person or an AI reading it.
+
 ```sh
 python3 tests/compatibility/runner.py --live --site hn --site sa --site guardian
 ```
 
 This explicitly fetches public pages and a bounded selection of CSS/images, then
 runs Brickle **against the local capture**. It is not a direct live Brickle session.
-The approved capture hosts are listed in `PRESETS` in `runner.py`: Hacker News;
-Something Awful's main/forum/image hosts; and The Guardian plus its guim asset
-hosts. Redirects cannot expand that list. No story links are followed, no forms
+The approved capture hosts are listed in `PRESETS` in `runner.py`:
+
+| `--site` | Page | What it exercises |
+|---|---|---|
+| `hn` | Hacker News | table layout |
+| `sa` | Something Awful, with its forum and image hosts | an older forum layout |
+| `guardian` | The Guardian, with its guim asset hosts | a news front page |
+| `python` | Python docs, built-in functions | sticky sidebar (found a renderer crash) |
+| `rfc` | RFC 9110 | a very tall page |
+| `sqlite` | SQLite's SELECT docs | large diagrams |
+| `rustbook` | The Rust Book, data types | fixed menus, code blocks |
+| `govuk` | GOV.UK home page | modern responsive layout |
+| `mdn` | MDN, CSS `grid` | CSS grid, icons |
+| `wikipedia`, `wikipedia-ar` | "Cat" in English and Arabic | long articles, right-to-left text |
+
+Redirects cannot expand that list. No story links are followed, no forms
 submitted, no JavaScript downloaded/executed, and no logins or cookies sent.
 Capture does not fetch ads/trackers from other domains or update filter lists.
 Response cookies, auth and tracking identifiers from headers are not retained.
@@ -64,7 +84,8 @@ a 60-second case budget checked between bounded reads and a 10-second socket
 read timeout. A stalled read can extend the capture deadline by that timeout.
 Only HTML, CSS and supported image MIME types are accepted.
 
-Replay limits: 64 proxy CONNECT attempts / GET requests, 45 seconds per browser
+Replay limits: 64 proxy CONNECT attempts / GET requests (a preset can raise its own
+to at most 96, as `wikipedia-ar` does), 45 seconds per browser
 process group, 4 MiB stdout/stderr, 32 MiB output files and a 2 GiB soft / 4 GiB hard
 browser address-space limit. The existing renderer and decoder limits remain in
 place; these are per-process limits, not an aggregate cgroup memory quota. All

@@ -50,6 +50,23 @@ class Checks(unittest.TestCase):
             finally:
                 replay.close()
 
+    def test_request_limit_can_be_raised_only_to_the_ceiling(self):
+        report = {'title': 'T', 'text': 'x' * 50, 'scripts': False, 'links': 1, 'failed': False, 'document_status': 200}
+        many = dict(report, requests=[{}] * (runner.MAX_REQUESTS + 1))
+        with self.assertRaises(ValueError):
+            runner.validate_result(many, {})
+        runner.validate_result(many, {'max_requests': runner.MAX_CASE_REQUESTS})
+        for bad in [0, runner.MAX_CASE_REQUESTS + 1, '96', True, None]:
+            with self.assertRaises(ValueError):
+                runner.request_limit({'max_requests': bad})
+
+    def test_presets_stay_on_their_listed_hosts(self):
+        for name, case in runner.PRESETS.items():
+            self.assertEqual(name, case['name'])
+            self.assertTrue(runner.allowed_capture(case['entry'], case['origins']), name)
+            self.assertEqual(case['origins'], [runner.origin(o) for o in case['origins']], name)
+            runner.request_limit(case)
+
     def test_unavailable_capture_does_not_make_batch_successful(self):
         case = json.loads((Path(__file__).parent / 'fixtures/links.json').read_text())
         case['name'] = 'sa'

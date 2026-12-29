@@ -9,9 +9,22 @@ from html.parser import HTMLParser
 MAX_BODY = 2 * 1024 * 1024
 MAX_TOTAL = 12 * 1024 * 1024
 MAX_REQUESTS = 64
+MAX_CASE_REQUESTS = 96
 MAX_RESOURCES = 24
 MAX_OUTPUT = 4 * 1024 * 1024
-PRESETS = {'hn': {'name': 'hn', 'entry': 'https://news.ycombinator.com/', 'origins': ['https://news.ycombinator.com'], 'title_contains': ['Hacker News'], 'text_contains': ['Hacker News'], 'min_text_chars': 500}, 'sa': {'name': 'sa', 'entry': 'https://www.somethingawful.com/', 'origins': ['https://www.somethingawful.com', 'https://forums.somethingawful.com', 'https://fi.somethingawful.com', 'https://i.somethingawful.com'], 'title_contains': ['Something Awful'], 'text_contains': ['Forums'], 'min_text_chars': 500}, 'guardian': {'name': 'guardian', 'entry': 'https://www.theguardian.com/international', 'origins': ['https://www.theguardian.com', 'https://assets.guim.co.uk', 'https://i.guim.co.uk'], 'title_contains': ['Guardian'], 'text_contains': ['News'], 'min_text_chars': 500}}
+PRESETS = {
+    'hn': {'name': 'hn', 'entry': 'https://news.ycombinator.com/', 'origins': ['https://news.ycombinator.com'], 'title_contains': ['Hacker News'], 'text_contains': ['Hacker News'], 'min_text_chars': 500},
+    'sa': {'name': 'sa', 'entry': 'https://www.somethingawful.com/', 'origins': ['https://www.somethingawful.com', 'https://forums.somethingawful.com', 'https://fi.somethingawful.com', 'https://i.somethingawful.com'], 'title_contains': ['Something Awful'], 'text_contains': ['Forums'], 'min_text_chars': 500},
+    'guardian': {'name': 'guardian', 'entry': 'https://www.theguardian.com/international', 'origins': ['https://www.theguardian.com', 'https://assets.guim.co.uk', 'https://i.guim.co.uk'], 'title_contains': ['Guardian'], 'text_contains': ['News'], 'min_text_chars': 500},
+    'python': {'name': 'python', 'entry': 'https://docs.python.org/3/builtins/functions.html', 'origins': ['https://docs.python.org'], 'title_contains': ['Python'], 'text_contains': ['always available'], 'min_text_chars': 500},
+    'rfc': {'name': 'rfc', 'entry': 'https://www.rfc-editor.org/rfc/rfc9110.html', 'origins': ['https://www.rfc-editor.org'], 'title_contains': ['RFC 9110'], 'text_contains': ['HTTP Semantics'], 'min_text_chars': 500},
+    'sqlite': {'name': 'sqlite', 'entry': 'https://www.sqlite.org/lang_select.html', 'origins': ['https://www.sqlite.org', 'https://sqlite.org'], 'title_contains': ['SELECT'], 'text_contains': ['Overview'], 'min_text_chars': 500},
+    'rustbook': {'name': 'rustbook', 'entry': 'https://doc.rust-lang.org/book/ch03-02-data-types.html', 'origins': ['https://doc.rust-lang.org'], 'title_contains': ['Data Types'], 'text_contains': ['statically typed'], 'min_text_chars': 500},
+    'govuk': {'name': 'govuk', 'entry': 'https://www.gov.uk/', 'origins': ['https://www.gov.uk'], 'title_contains': ['GOV.UK'], 'text_contains': ['Popular on GOV.UK'], 'min_text_chars': 500},
+    'mdn': {'name': 'mdn', 'entry': 'https://developer.mozilla.org/en-US/docs/Web/CSS/grid', 'origins': ['https://developer.mozilla.org'], 'title_contains': ['grid'], 'text_contains': ['shorthand'], 'min_text_chars': 500},
+    'wikipedia': {'name': 'wikipedia', 'entry': 'https://en.wikipedia.org/wiki/Cat', 'origins': ['https://en.wikipedia.org', 'https://upload.wikimedia.org'], 'title_contains': ['Cat'], 'text_contains': ['Etymology and naming'], 'min_text_chars': 500},
+    'wikipedia-ar': {'name': 'wikipedia-ar', 'entry': 'https://ar.wikipedia.org/wiki/%D9%82%D8%B7', 'origins': ['https://ar.wikipedia.org', 'https://upload.wikimedia.org'], 'title_contains': ['قط'], 'text_contains': ['ويكيبيديا'], 'min_text_chars': 500, 'max_requests': 96},
+}
 KEEP_HEADERS = {'content-type', 'location', 'content-security-policy', 'access-control-allow-origin', 'access-control-allow-credentials', 'x-content-type-options', 'referrer-policy'}
 
 def canonical(url):
@@ -37,6 +50,13 @@ def allowed_capture(url, origins):
     except (ValueError, UnicodeError):
         return False
 
+def request_limit(case):
+    """A case may raise its own budget for a page with many images, up to a fixed ceiling."""
+    limit = case.get('max_requests', MAX_REQUESTS)
+    if type(limit) is not int or not 1 <= limit <= MAX_CASE_REQUESTS:
+        raise ValueError('invalid request limit')
+    return limit
+
 def validate_result(report, case):
     if report.get('document_status') != 200:
         raise ValueError('document did not load successfully')
@@ -52,7 +72,7 @@ def validate_result(report, case):
                 raise ValueError(f'missing {key} marker: {marker}')
     if report.get('links', 0) < 1:
         raise ValueError('no usable navigation links')
-    if len(report.get('requests', [])) > MAX_REQUESTS:
+    if len(report.get('requests', [])) > request_limit(case):
         raise ValueError('browser exceeded request budget')
 
 def validate_snapshot(snapshot):
@@ -60,6 +80,7 @@ def validate_snapshot(snapshot):
         raise ValueError('invalid capture name')
     if snapshot.get('version') != 1:
         raise ValueError('unknown capture version')
+    request_limit(snapshot)
     entry = canonical(snapshot['entry'])
     resources = snapshot.get('resources', [])
     if not 1 <= len(resources) <= MAX_RESOURCES:
@@ -195,6 +216,7 @@ class Replay:
         self.denied = []
         self.lock = threading.Lock()
         self.connections = 0
+        self.limit = request_limit(case)
         hosts = sorted({urllib.parse.urlsplit(u).hostname for u in self.resources})
         ca = work / 'ca.pem'
         key = work / 'ca.key'
@@ -229,7 +251,7 @@ class Replay:
                     return
                 with replay.lock:
                     replay.seen.append({'method': self.command, 'url': url})
-                    resource = replay.resources.get(url) if len(replay.seen) <= MAX_REQUESTS else None
+                    resource = replay.resources.get(url) if len(replay.seen) <= replay.limit else None
                     if resource is None:
                         replay.denied.append(url)
                 if self.command != 'GET':
@@ -268,7 +290,7 @@ class Replay:
                     target = f'https://{host}' + ('' if port == '443' else ':' + port)
                     with replay.lock:
                         replay.connections += 1
-                        allowed = target in {origin(u) for u in replay.resources} and replay.connections <= MAX_REQUESTS
+                        allowed = target in {origin(u) for u in replay.resources} and replay.connections <= replay.limit
                         if not allowed:
                             replay.denied.append(target)
                     if not allowed:
@@ -354,7 +376,7 @@ def replay_case(binary, case, destination):
                 raise ValueError('blocking control absent')
             if any((r['method'] != 'GET' for r in replay.seen)):
                 raise ValueError('unexpected non-GET request')
-            if len(replay.seen) > MAX_REQUESTS:
+            if len(replay.seen) > replay.limit:
                 raise ValueError('replay request budget exceeded')
             report.update(name=case['name'], mode='offline-replay', replay_requests=replay.seen, recorded_responses=sum(r["url"] in replay.resources for r in replay.seen), unreplayed=replay.denied)
             destination.joinpath('result.json').write_text(json.dumps(report, indent=2) + '\n')
