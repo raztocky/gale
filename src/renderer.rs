@@ -229,7 +229,7 @@ pub fn serve(input: impl Read + 'static, output: impl Write + 'static) -> Result
     let mut cookies = String::new();
     let mut policy = crate::csp::Csp::new("");
     // The stylesheets scripts last got for `getComputedStyle`.
-    let mut sheets_key = (usize::MAX, 0);
+    let mut sheets_key = (usize::MAX, 0, 0);
     loop {
         let next = recv(&mut pipe.borrow_mut().0)?;
         let Some(msg) = next else { break };

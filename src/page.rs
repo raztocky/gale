@@ -23,6 +23,8 @@ pub struct Page {
     pub title: String,
     pub dom: Node,
     pub sheets: Vec<Stylesheet>,
+    /// CSS scripts changed without changing the `<style>` elements' text.
+    script_css: js::ScriptCss,
     /// Hiding rules from the content blocker. Applied with user-level
     /// priority, so pages can't override them with `!important`.
     pub blocker: Stylesheet,
@@ -526,7 +528,10 @@ impl Page {
         let mut measuring = Page::empty(url, blocker_css, true);
         measuring.policy = policy.clone();
         measuring.sheet_cache = first.sheet_cache.clone();
-        rt.set_measure(Box::new(move |tree| measuring.measure(tree, viewport)));
+        rt.set_measure(Box::new(move |tree, css| {
+            measuring.script_css = css;
+            measuring.measure(tree, viewport)
+        }));
         rt.set_cookies(host.cookies());
         rt.set_csp(policy.clone());
         let until = Instant::now() + js::LOAD_BUDGET;
@@ -589,6 +594,7 @@ impl Page {
         let mut page = Page::empty(url, blocker_css, true);
         page.policy = policy;
         page.sheet_cache = first.sheet_cache;
+        page.script_css = rt.script_css();
         page.set_tree(rt.tree(), &mut |u, i, c, n| {
             host.stylesheet(u, i, c, !from_server.contains(u), n)
         });
@@ -616,6 +622,7 @@ impl Page {
             title: String::new(),
             dom: html::parse(""),
             sheets: Vec::new(),
+            script_css: js::ScriptCss::default(),
             blocker: css::parse(blocker_css),
             scripting,
             sheet_cache: HashMap::new(),
@@ -665,8 +672,9 @@ impl Page {
     }
 
     /// Changes whenever the page's stylesheets do (cheaply).
-    pub fn sheets_key(&self) -> (usize, usize) {
-        (self.sheets.len(), self.sheets.iter().map(|s| s.rules.len()).sum())
+    pub fn sheets_key(&self) -> (usize, usize, u64) {
+        let rules = self.sheets.iter().map(|s| s.rules.len()).sum();
+        (self.sheets.len(), rules, self.script_css.rev)
     }
 
     pub fn image_sources(&self) -> Vec<Vec<String>> {
@@ -920,12 +928,14 @@ impl Page {
         for n in found {
             let Some(e) = n.element() else { continue };
             if e.tag == "style" {
-                if self.policy.style_inline(
-                    e.attrs.get("nonce").map(String::as_str),
-                    &n.text_content(),
-                    false,
-                ) {
-                    sheets.push(css::parse(&n.text_content()));
+                // The policy judges the element's own text: it doesn't cover
+                // rules an allowed script changes.
+                let text = n.text_content();
+                if self
+                    .policy
+                    .style_inline(e.attrs.get("nonce").map(String::as_str), &text, false)
+                {
+                    sheets.push(css::parse(self.script_css.text.get(&n.uid).unwrap_or(&text)));
                 }
             } else if e
                 .attrs
@@ -998,6 +1008,7 @@ impl Page {
     }
 
     pub fn refresh(&mut self, rt: &Runtime) {
+        self.script_css = rt.script_css();
         self.set_tree(rt.tree(), &mut |_, _, _, _| Err("page already loaded".into()));
     }
 
@@ -1018,7 +1029,10 @@ impl Page {
     fn sync(&mut self, mut rt: Option<&mut Runtime>) {
         self.mark_validity(rt.as_deref_mut());
         let tree = match rt {
-            Some(rt) => rt.tree(),
+            Some(rt) => {
+                self.script_css = rt.script_css();
+                rt.tree()
+            }
             None => match &self.arena {
                 Some(a) => a.to_tree(),
                 None => return,
@@ -2678,6 +2692,112 @@ mod form_script_tests {
         assert!(
             text.contains("rgb(255, 0, 0)|flex|20px|5px|none|5px|true|8px|block|block|true"),
             "{text}"
+        );
+    }
+
+    /// How Google's script checks that its CSS arrived: a new `<style>`
+    /// shows up in the list, ending in a rule it knows.
+    #[test]
+    fn scripts_find_the_stylesheets_they_add() {
+        let (page, _rt) = load(
+            "<style>a{} @media screen{b{} i{}}</style><link rel=stylesheet href=/x.css><p id=out></p><script>\
+             const all = document.styleSheets, n = all.length;\
+             const s = document.createElement('style');\
+             s.appendChild(document.createTextNode('p{color:red}sentinel{}'));\
+             const parts = [n, s.sheet];\
+             document.head.appendChild(s);\
+             let sheet; for (let i = all.length; i-- && !sheet;) if (all[i].ownerNode === s) sheet = all[i];\
+             const last = sheet.cssRules[sheet.cssRules.length - 1];\
+             let linked; try { linked = all[1].cssRules; } catch (e) { linked = e.name; }\
+             parts.push(all.length, sheet === s.sheet, last instanceof CSSStyleRule, last.selectorText, last.type,\
+               linked, all[0].cssRules[1].cssRules.length, all[0].cssRules[1].conditionText,\
+               sheet.cssRules[0].style.color, sheet.cssRules[0].cssText, Array.from(all).length);\
+             s.textContent = 'u{}'; parts.push(sheet.cssRules.length); s.remove(); parts.push(s.sheet, all.length);\
+             document.getElementById('out').textContent = parts.join('|'); document.currentScript.remove();</script>",
+        );
+        let text = page.dom.text_content();
+        assert!(
+            text.contains("2||3|true|true|sentinel|1|SecurityError|2|screen|red|p { color:red }|3|1||2"),
+            "{text}"
+        );
+    }
+
+    /// `insertRule()` and changes to rules restyle the page, leaving the
+    /// element's text alone; new text starts over.
+    #[test]
+    fn scripts_change_css_rules() {
+        let (mut page, mut rt) = load(
+            "<style id=s>#a{color:red}</style><p id=a>x</p><p id=out></p><script>\
+             const s = document.getElementById('s'), sheet = s.sheet, parts = [];\
+             const color = () => getComputedStyle(document.getElementById('a')).color;\
+             const err = (f) => { try { f(); return 'no'; } catch (e) { return e.name; } };\
+             parts.push(sheet.insertRule('@media all{}', 1));\
+             const m = sheet.cssRules[1]; m.insertRule('#a{color:rgb(1,2,3)}');\
+             parts.push(err(() => sheet.insertRule('a{} b{}')), err(() => sheet.insertRule('a{}', 9)),\
+               err(() => sheet.deleteRule(2)), sheet.cssRules[1] === m, m.cssText, s.textContent);\
+             document.getElementById('out').textContent = parts.join('|');\
+             document.getElementById('out').onclick = () => sheet.deleteRule(1);\
+             document.getElementById('a').onclick = () => sheet.cssRules[0].style.color = 'rgb(4,5,6)';\
+             document.currentScript.remove();</script>",
+        );
+        let text = page.dom.text_content();
+        let want = "1|SyntaxError|IndexSizeError|IndexSizeError|true|\
+                    @media all { #a { color:rgb(1,2,3) } }|#a{color:red}";
+        assert!(text.contains(want), "{text}");
+        let color = |p: &Page, rt: &mut Runtime| {
+            rt.set_sheets(p.script_sheets());
+            rt.run_script(
+                "document.title = getComputedStyle(document.getElementById('a')).color",
+                0,
+                "test",
+            );
+            let mut out = String::new();
+            rt.tree().dump(0, &mut out);
+            ["rgb(1, 2, 3)", "rgb(4, 5, 6)", "rgb(7, 8, 9)", "rgb(255, 0, 0)"]
+                .into_iter()
+                .find(|c| out.contains(c))
+        };
+        assert_eq!(color(&page, &mut rt), Some("rgb(1, 2, 3)"));
+        for (code, want) in [
+            ("document.getElementById('out').click()", "rgb(255, 0, 0)"),
+            ("document.getElementById('a').click()", "rgb(4, 5, 6)"),
+            (
+                "document.getElementById('s').textContent = '#a{color:rgb(7,8,9)}'",
+                "rgb(7, 8, 9)",
+            ),
+        ] {
+            let before = page.sheets_key();
+            rt.run_script(code, 0, "test");
+            page.refresh(&rt);
+            if !code.contains("textContent") {
+                assert_ne!(page.sheets_key(), before);
+            }
+            assert_eq!(color(&page, &mut rt), Some(want), "{code}");
+        }
+        rt.run_script("document.getElementById('s').sheet.disabled = true", 0, "test");
+        page.refresh(&rt);
+        assert_eq!(color(&page, &mut rt), None);
+    }
+
+    /// A style the page's policy refuses has no sheet to add rules to; one
+    /// it allows by its hash keeps the rules an allowed script adds.
+    #[test]
+    fn css_rules_follow_the_page_policy() {
+        let css = |policy: &str| {
+            let html = format!(
+                "<meta http-equiv=Content-Security-Policy content=\"{policy}\"><style id=s></style><script>\
+                 const s = document.getElementById('s').sheet;\
+                 if (s) s.insertRule('p{{color:red}}'); document.title = s ? 'sheet' : 'none';</script>"
+            );
+            let (page, _rt) = load(&html);
+            let rules: usize = page.sheets.iter().map(|s| s.rules.len()).sum();
+            (page.title.clone(), rules)
+        };
+        // (One rule is the browser's own, hiding <noscript>.)
+        assert_eq!(css("style-src 'none'"), ("none".into(), 1));
+        assert_eq!(
+            css("style-src 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='"),
+            ("sheet".into(), 2)
         );
     }
 
